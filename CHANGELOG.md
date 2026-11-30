@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.5.0...v1.5.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **products:** hide wholesale price from anonymous and minorista users ([#36](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/36)) ([7c90d89](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/7c90d89a4dc53ca9eacfbb34d79c3fff4a672b75))
+
 ## [1.5.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.4.1...v1.5.0) (2026-11-22)
 
 
