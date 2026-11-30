@@ -68,6 +68,21 @@ const authenticate = async (req, res, next) => {
   }
 };
 
+/**
+ * Middleware for public routes whose response depends on who asks.
+ * Without an Authorization header the request continues as anonymous
+ * (no req.user). With one, it behaves exactly like `authenticate`, so an
+ * expired token answers 401 and the client can refresh it and retry instead
+ * of silently getting the anonymous response.
+ */
+const optionalAuth = (req, res, next) => {
+  if (!req.headers.authorization) {
+    return next();
+  }
+  return authenticate(req, res, next);
+};
+
 module.exports = {
-  authenticate
+  authenticate,
+  optionalAuth
 };

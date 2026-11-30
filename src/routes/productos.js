@@ -15,7 +15,7 @@ const {
 const { body, param } = require("express-validator");
 const { requestValidation } = require("../middleware/common.middleware");
 const { listProductsQueryValidation } = require("../validators/product.validators");
-const { authenticate } = require("../middleware/auth.middleware");
+const { authenticate, optionalAuth } = require("../middleware/auth.middleware");
 const { isAdmin } = require("../middleware/admin.middleware");
 
 // Must match the maxLength of the admin product forms
@@ -36,8 +36,10 @@ const uploadExcel = multer({
 // IMPORTANTE: rutas específicas ANTES de rutas con :id para evitar conflictos
 
 // GET /productos - listar productos con paginación (público)
+// optionalAuth: precioMayorista solo se incluye para mayoristas y admins
 router.get(
   "/productos",
+  optionalAuth,
   listProductsQueryValidation,
   requestValidation,
   getProducts
@@ -110,6 +112,7 @@ router.post(
 // GET /productos/:id - detalle de producto (público)
 router.get(
   "/productos/:id",
+  optionalAuth,
   [
     param("id").isMongoId().withMessage("ID de producto inválido"),
   ],

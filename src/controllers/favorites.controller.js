@@ -4,8 +4,8 @@ const { asyncHandler } = require("../middleware/error.middleware");
 const { success } = require("../utils/response-formatter");
 const { loadUserProducts, createListIfMissing } = require("../utils/user-product-list");
 
-const sendFavorites = async (res, userId, message) => {
-  const products = await loadUserProducts(Favorite, userId);
+const sendFavorites = async (req, res, userId, message) => {
+  const products = await loadUserProducts(Favorite, userId, req.userRole);
   res.status(200).json(success({ products }, message));
 };
 
@@ -19,7 +19,7 @@ const getUserFavorites = asyncHandler(async (req, res, next) => {
     throw new AppError('Solo podés ver tus propios favoritos', 403, 'FORBIDDEN');
   }
 
-  await sendFavorites(res, requestedUserId, "Favoritos");
+  await sendFavorites(req, res, requestedUserId, "Favoritos");
 });
 
 const addFavorite = asyncHandler(async (req, res, next) => {
@@ -34,7 +34,7 @@ const addFavorite = asyncHandler(async (req, res, next) => {
   if (!existingFavorites) {
     const created = await createListIfMissing(Favorite, userId, { product: productId });
     if (created) {
-      await sendFavorites(res, userId, "Se agregó en favoritos");
+      await sendFavorites(req, res, userId, "Se agregó en favoritos");
       return;
     }
     // A concurrent first add created the favorites: update them instead
@@ -53,7 +53,7 @@ const addFavorite = asyncHandler(async (req, res, next) => {
   existingFavorites.products.push({ product: productId });
   await existingFavorites.save();
 
-  await sendFavorites(res, userId, "Se agregó en favoritos");
+  await sendFavorites(req, res, userId, "Se agregó en favoritos");
 });
 
 const deleteFavorite = asyncHandler(async (req, res, next) => {
@@ -77,7 +77,7 @@ const deleteFavorite = asyncHandler(async (req, res, next) => {
   );
   await existingFavorites.save();
 
-  await sendFavorites(res, urlUserId, "Se eliminó de favoritos");
+  await sendFavorites(req, res, urlUserId, "Se eliminó de favoritos");
 });
 
 module.exports = {

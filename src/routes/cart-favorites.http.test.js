@@ -408,3 +408,53 @@ test("DELETE /api/favorites/:userId/:productId forbids changing another user's f
   assert.equal(res.body.error.code, 'FORBIDDEN');
   assert.deepEqual(favorites.saves, []);
 });
+
+// ---------- wholesale price visibility ----------
+
+const { fakeUser, stubUsers, ADMIN_ID } = require('../test-helpers/http-app');
+
+const WHOLESALE_ID = '64b7f0c2a1b2c3d4e5f60704';
+const PRODUCT_W = '64b7f0c2a1b2c3d4e5f60804';
+CATALOG.set(PRODUCT_W, { _id: PRODUCT_W, name: 'Pulidor', price: 500, precioMayorista: 350 });
+
+const stubWholesaleUsers = () =>
+  stubUsers(
+    fakeUser(ADMIN_ID, { role: 'admin' }),
+    fakeUser(USER_ID),
+    fakeUser(WHOLESALE_ID, { role: 'mayorista' })
+  );
+
+for (const [list, path] of [['cart', 'cart'], ['favorites', 'favorites']]) {
+  const model = () => (list === 'cart' ? cart : favorites);
+
+  test(`GET /api/${path}/:userId hides the wholesale price from a minorista`, async () => {
+    stubWholesaleUsers();
+    model().put(USER_ID, [{ product: PRODUCT_W, quantity: 1 }]);
+
+    const res = await send('get', `/api/${path}/${USER_ID}`);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.products[0].product.price, 500);
+    assert.equal('precioMayorista' in res.body.data.products[0].product, false);
+  });
+
+  test(`GET /api/${path}/:userId shows the wholesale price to a mayorista`, async () => {
+    stubWholesaleUsers();
+    model().put(WHOLESALE_ID, [{ product: PRODUCT_W, quantity: 1 }]);
+
+    const res = await send('get', `/api/${path}/${WHOLESALE_ID}`, { token: accessTokenFor(WHOLESALE_ID) });
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.products[0].product.precioMayorista, 350);
+  });
+
+  test(`POST /api/${path} hides the wholesale price from a minorista in the updated list`, async () => {
+    stubWholesaleUsers();
+
+    const res = await send('post', `/api/${path}`, { body: { productId: PRODUCT_W, quantity: 1 } });
+
+    assert.equal(res.status, 200);
+    assert.deepEqual(productIds(res), [PRODUCT_W]);
+    assert.equal('precioMayorista' in res.body.data.products[0].product, false);
+  });
+}

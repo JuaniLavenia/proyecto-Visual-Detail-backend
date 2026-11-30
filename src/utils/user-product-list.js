@@ -1,12 +1,21 @@
+const { toPublicProduct } = require('./product-visibility');
+
 /**
  * Loads a user's product list (cart or favorites) with its products populated.
  * Never returns null: a user without a document gets an empty list, and items
  * whose product no longer exists (populate returned null) are left out.
+ * `viewerRole` is the role of who asks: products go through the same
+ * visibility rule as the public catalog (wholesale price hidden unless allowed).
  */
-const loadUserProducts = async (Model, userId) => {
+const loadUserProducts = async (Model, userId, viewerRole) => {
   const list = await Model.findOne({ userId }).populate('products.product');
   const products = list?.products ?? [];
-  return products.filter((item) => item.product != null);
+  return products
+    .filter((item) => item.product != null)
+    .map((item) => {
+      const plain = typeof item.toObject === 'function' ? item.toObject() : { ...item };
+      return { ...plain, product: toPublicProduct(item.product, viewerRole) };
+    });
 };
 
 const isDuplicateKeyError = (err) => err?.code === 11000;

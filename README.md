@@ -164,8 +164,8 @@ Todas las rutas van bajo `/api`. "Auth" = requiere `Authorization: Bearer <acces
 
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
-| `GET` | `/api/productos` | Público | Listado paginado con filtros combinables (`brand`, `category`, `search`, `sort`, `stock` = `in` / `out`, `page`, `limit`) |
-| `GET` | `/api/productos/:id` | Público | Detalle de producto |
+| `GET` | `/api/productos` | Público | Listado paginado con filtros combinables (`brand`, `category`, `search`, `sort`, `stock` = `in` / `out`, `page`, `limit`). `precioMayorista` solo se incluye para `mayorista` y `admin` (token opcional) |
+| `GET` | `/api/productos/:id` | Público | Detalle de producto. `precioMayorista` solo se incluye para `mayorista` y `admin` (token opcional) |
 | `GET` | `/api/productos/stats` | Admin | Estadísticas agregadas (total, en stock, sin stock, valor total) |
 | `GET` | `/api/productos/export` | Admin | Exportar a XLSX |
 | `POST` | `/api/productos/bulk-upload` | Admin | Importar desde `.xlsx`, `.xls` o `.csv` (multipart, campo `file`, máx. 5 MB). Encabezados en las primeras 10 filas, sin importar mayúsculas ni tildes; todo o nada: si una fila falla responde 400 `INVALID_SHEET` con `error.details: [{ row, column, message }]`. Marca y categoría tienen que existir y estar activas; un producto se identifica por nombre + capacidad + marca (sin importar mayúsculas, tildes ni espacios) y se actualiza si ya existe. Campo opcional `mode`: `upsert` (por defecto) o `replace`, que valida toda la planilla y recién entonces borra todos los productos y carga los nuevos en una transacción |

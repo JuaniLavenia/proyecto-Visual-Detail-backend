@@ -366,3 +366,106 @@ test('update still accepts a request without description (previous behavior)', a
   assert.equal(res.status, 200);
   assert.equal(update.calls.length, 1);
 });
+
+// ========== Wholesale price visibility ==========
+
+const { fakeUser, stubUsers, USER_ID, refreshTokenFor } = require('../test-helpers/http-app');
+
+const WHOLESALE_ID = '64b7f0c2a1b2c3d4e5f60704';
+const catalogProduct = () => ({ _id: PRODUCT_ID, name: 'Shampoo', price: 1500, precioMayorista: 1100, stock: 10 });
+const catalogPage = () => ({ products: [catalogProduct()], currentPage: 1, totalPages: 1, totalProducts: 1 });
+
+const stubCatalogUsers = () =>
+  stubUsers(
+    fakeUser(ADMIN_ID, { role: 'admin' }),
+    fakeUser(USER_ID),
+    fakeUser(WHOLESALE_ID, { role: 'mayorista' })
+  );
+
+const getAs = (path, uid) => {
+  const req = request(app).get(path);
+  return uid ? req.set(bearer(accessTokenFor(uid))) : req;
+};
+
+for (const [who, uid] of [['an anonymous visitor', null], ['a minorista', USER_ID]]) {
+  test(`product list hides the wholesale price from ${who}`, async () => {
+    stubCatalogUsers();
+    stub(productService, 'findAll', spy(catalogPage()));
+
+    const res = await getAs('/api/productos', uid);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.length, 1);
+    assert.equal(res.body.data[0].price, 1500);
+    assert.equal('precioMayorista' in res.body.data[0], false);
+  });
+
+  test(`product detail hides the wholesale price from ${who}`, async () => {
+    stubCatalogUsers();
+    stub(productService, 'findById', spy(catalogProduct()));
+
+    const res = await getAs(`/api/productos/${PRODUCT_ID}`, uid);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.price, 1500);
+    assert.equal('precioMayorista' in res.body.data, false);
+  });
+}
+
+for (const [who, uid] of [['a mayorista', WHOLESALE_ID], ['an admin', ADMIN_ID]]) {
+  test(`product list shows the wholesale price to ${who}`, async () => {
+    stubCatalogUsers();
+    stub(productService, 'findAll', spy(catalogPage()));
+
+    const res = await getAs('/api/productos', uid);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data[0].precioMayorista, 1100);
+  });
+
+  test(`product detail shows the wholesale price to ${who}`, async () => {
+    stubCatalogUsers();
+    stub(productService, 'findById', spy(catalogProduct()));
+
+    const res = await getAs(`/api/productos/${PRODUCT_ID}`, uid);
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.precioMayorista, 1100);
+  });
+}
+
+test('product list keeps its pagination metadata (previous behavior)', async () => {
+  stubCatalogUsers();
+  stub(productService, 'findAll', spy({ ...catalogPage(), currentPage: 2, totalPages: 3, totalProducts: 25 }));
+
+  const res = await getAs('/api/productos?page=2');
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.pagination, { currentPage: 2, totalPages: 3, totalProducts: 25 });
+  assert.equal(res.body.data[0].name, 'Shampoo');
+});
+
+test('product list answers 401 to an expired token so the client can refresh it', async () => {
+  stubCatalogUsers();
+  const findAll = stub(productService, 'findAll', spy(catalogPage()));
+  const jwt = require('jsonwebtoken');
+  const config = require('../config');
+  const expired = jwt.sign({ uid: WHOLESALE_ID, type: 'access' }, config.get('jwt.secret'), { expiresIn: -10 });
+
+  const res = await request(app).get('/api/productos').set(bearer(expired));
+
+  assert.equal(res.status, 401);
+  assert.equal(res.body.error.code, 'TOKEN_EXPIRED');
+  assert.equal(findAll.calls.length, 0);
+});
+
+test('product list rejects a refresh token used as an access token', async () => {
+  stubCatalogUsers();
+  const findAll = stub(productService, 'findAll', spy(catalogPage()));
+
+  const res = await request(app).get('/api/productos').set(bearer(refreshTokenFor(WHOLESALE_ID)));
+
+  assert.equal(res.status, 401);
+  assert.equal(res.body.error.code, 'INVALID_TOKEN');
+  assert.equal(findAll.calls.length, 0);
+});
