@@ -8,6 +8,7 @@ const productService = require("../services/product.service");
 const { asyncHandler } = require("../middleware/error.middleware");
 const { success, paginated } = require("../utils/response-formatter");
 const { parseProductSheet, isSupportedSheetFile, TEMPLATE_HEADERS } = require("../utils/product-sheet");
+const { toPublicProduct } = require("../utils/product-visibility");
 
 const getProducts = asyncHandler(async (req, res, next) => {
   const page = parseInt(req.query.page) || 1;
@@ -16,9 +17,10 @@ const getProducts = asyncHandler(async (req, res, next) => {
   const { brand, category, search, sort, stock } = req.query;
 
   const result = await productService.findAll({ page, limit, brand, category, search, sort, stock });
+  const products = result.products.map((product) => toPublicProduct(product, req.userRole));
 
   res.json(
-    paginated(result.products, {
+    paginated(products, {
       currentPage: result.currentPage,
       totalPages: result.totalPages,
       totalProducts: result.totalProducts,
@@ -28,7 +30,7 @@ const getProducts = asyncHandler(async (req, res, next) => {
 
 const getProductById = asyncHandler(async (req, res, next) => {
   const producto = await productService.findById(req.params.id);
-  res.json(success(producto));
+  res.json(success(toPublicProduct(producto, req.userRole)));
 });
 
 const getStats = asyncHandler(async (req, res, next) => {
