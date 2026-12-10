@@ -104,9 +104,11 @@ const setMainStock = async (entries, { session, motivo }) => {
 };
 
 // Records the movements and mirrors each resulting balance into Product.stock
-const recordMoves = async (movements, session) => {
+// `mirror`: also copy the new stock to Product.stock (only the main store's)
+const recordMoves = async (movements, session, { mirror = true } = {}) => {
   if (movements.length === 0) return;
   await MovimientoStock.insertMany(movements, { session });
+  if (!mirror) return;
   await Producto.bulkWrite(
     movements.map(({ producto, saldo }) => ({
       updateOne: { filter: { _id: producto }, update: { $set: { stock: saldo } } },
@@ -139,19 +141,19 @@ const outOfStock = (short, available) =>
   );
 
 /**
- * Takes stock for an order at the main store. Each line is decremented only
- * while enough stock remains (one conditional update, safe under concurrent
- * orders). If any line falls short it rejects with 409 OUT_OF_STOCK naming
- * every short product; the caller's transaction then rolls back the lines
+ * Takes stock at a store. Each line is decremented only while enough stock
+ * remains (one conditional update, safe under concurrent orders and sales).
+ * If any line falls short it rejects with 409 OUT_OF_STOCK naming every
+ * short product; the caller's transaction then rolls back the lines
  * already taken.
  *
+ * @param {object} store - the Sucursal document
  * @param {Array<{productId, nombre: string, cantidad: number}>} lines - one per product
- * @param {{session, motivo: string}} options
- * @returns {Promise<Array<object>>} the `reserva` movements recorded
+ * @param {{session, motivo: string, tipo: 'reserva'|'venta'}} options
+ * @returns {Promise<Array<object>>} the movements recorded
  */
-const reserveMainStock = async (lines, { session, motivo }) => {
+const takeStock = async (store, lines, { session, motivo, tipo }) => {
   if (lines.length === 0) return [];
-  const store = await getMainStore(session);
 
   // Fail fast on the latest committed stock: a transaction retried after a
   // write conflict sees what the others already took and answers
@@ -170,7 +172,7 @@ const reserveMainStock = async (lines, { session, motivo }) => {
       { new: true, session }
     ).lean();
     if (row) {
-      movements.push({ producto: productId, sucursal: store._id, tipo: 'reserva', cantidad: -cantidad, saldo: row.cantidad, motivo });
+      movements.push({ producto: productId, sucursal: store._id, tipo, cantidad: -cantidad, saldo: row.cantidad, motivo });
     } else {
       short.push({ productId, nombre });
     }
@@ -181,9 +183,19 @@ const reserveMainStock = async (lines, { session, motivo }) => {
     throw outOfStock(short, await availableByProduct(store._id, short, session));
   }
 
-  await recordMoves(movements, session);
+  await recordMoves(movements, session, { mirror: store.principal === true });
   return movements;
 };
+
+/** Takes a web order's stock at the main store (`reserva` movements). */
+const reserveMainStock = async (lines, { session, motivo }) => {
+  if (lines.length === 0) return [];
+  const store = await getMainStore(session);
+  return takeStock(store, lines, { session, motivo, tipo: 'reserva' });
+};
+
+/** Takes a store sale's stock at that store (`venta` movements). */
+const sellStock = (store, lines, { session, motivo }) => takeStock(store, lines, { session, motivo, tipo: 'venta' });
 
 /**
  * Gives an order's stock back to the main store. A product deleted since the
@@ -232,6 +244,7 @@ module.exports = {
   setMainStock,
   reserveMainStock,
   releaseMainStock,
+  sellStock,
   removeProducts,
   removeAllProducts,
 };
