@@ -35,6 +35,16 @@ const apply = process.argv.includes('--apply');
 
 const quote = (value) => JSON.stringify(value);
 
+const NAMESPACE_EXISTS = 48;
+
+const createCollectionIfMissing = async (Model) => {
+  try {
+    await Model.createCollection();
+  } catch (err) {
+    if (err.code !== NAMESPACE_EXISTS) throw err;
+  }
+};
+
 // Reads products and the main store's rows; inside the transaction when applying,
 // so the plan and the writes see the same data
 const loadPlan = async (session) => {
@@ -70,7 +80,13 @@ const printPlan = ({ store, plan }) => {
 };
 
 const main = async () => {
-  await mongoose.connect(config.get('mongo.uri'), config.get('mongo.options'));
+  // Models are compiled at require time; without these flags Mongoose would create
+  // collections and build every schema index on connect, even in dry-run.
+  await mongoose.connect(config.get('mongo.uri'), {
+    ...config.get('mongo.options'),
+    autoIndex: false,
+    autoCreate: false,
+  });
   console.log(`Conectado a MongoDB (${apply ? 'APPLY' : 'dry-run'})`);
 
   if (!apply) {
@@ -80,7 +96,10 @@ const main = async () => {
   }
 
   // Collections and unique indexes must exist before the transaction writes
-  await Promise.all([Sucursal.init(), Inventario.init(), MovimientoStock.init()]);
+  for (const Model of [Sucursal, Inventario, MovimientoStock]) {
+    await createCollectionIfMissing(Model);
+    await Model.createIndexes();
+  }
 
   const result = await withTransaction(Producto, async (session) => {
     const loaded = await loadPlan(session);
