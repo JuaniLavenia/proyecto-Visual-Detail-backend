@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.10.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.9.0...v1.10.0) (2026-12-10)
+
+
+### Features
+
+* **pos:** clientes en las ventas del local ([#46](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/46)) ([b1d034e](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/b1d034eaea4abcf95d3e8f67689606b70a339028))
+
 ## [1.9.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.8.0...v1.9.0) (2026-12-10)
 
 
