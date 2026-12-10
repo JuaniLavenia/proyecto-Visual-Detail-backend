@@ -50,12 +50,26 @@ pnpm start              # Iniciar en producción (node src/server.js)
 pnpm watch              # Iniciar con node --watch
 pnpm dev                # Iniciar con nodemon (desarrollo)
 pnpm test               # Tests con node --test (no necesitan MongoDB)
+pnpm test:integration   # Tests contra un MongoDB real (transacciones, concurrencia, índices, migración); ver abajo
 pnpm seed:taxonomy      # Cargar marcas y categorías en la base configurada
 pnpm normalize:names    # Dry-run: muestra los nombres a normalizar y las colisiones; `pnpm normalize:names -- --apply` escribe
 pnpm backfill:home      # Dry-run: marca para la home las marcas/categorías activas y carga las 5 imágenes de categorías vacías; `pnpm backfill:home -- --apply` escribe
 pnpm check:integrity    # Dry-run: usuarios con más de un carrito o documento de favoritos, numeroPedido repetidos y el valor del contador; `pnpm check:integrity -- --apply` siembra el contador y construye los índices (rechaza los índices únicos con duplicados, nunca borra ni fusiona)
 pnpm migrate:inventory  # Dry-run: muestra el stock que pasa al inventario de la sucursal principal; `pnpm migrate:inventory -- --apply` escribe (idempotente, correr después de desplegar)
 ```
+
+### Tests de integración
+
+`pnpm test:integration` corre los servicios reales contra un MongoDB con replica set (Atlas) para probar lo que los tests unitarios solo simulan: pedidos concurrentes sobre el mismo stock, carreras entre cancelar y completar, el índice de sucursal principal y el script de migración.
+
+**Borran su base entera antes y después**, así que usan solo `MONGODB_TEST_URI` (nunca `MONGODB_URI`) y se niegan a correr si el nombre de la base no termina en `-it` o `-test`:
+
+```powershell
+$env:MONGODB_TEST_URI="mongodb+srv://usuario:pass@cluster/visual-it?retryWrites=true&w=majority"
+pnpm test:integration
+```
+
+Usá una base descartable propia (por ejemplo `visual-it`), nunca la de QA ni la de producción.
 
 ## Configuración
 
