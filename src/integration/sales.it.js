@@ -14,13 +14,16 @@ const Sucursal = require('../models/Sucursal');
 const Inventario = require('../models/Inventario');
 const MovimientoStock = require('../models/MovimientoStock');
 const Venta = require('../models/Venta');
+const User = require('../models/User');
+const clienteService = require('../services/pos-cliente.service');
+const passwordResetService = require('../services/password-reset.service');
 const inventoryService = require('../services/inventory.service');
 const pedidoService = require('../services/pedido.service');
 const ventaService = require('../services/venta.service');
 const { ensureOrderCounter } = require('../services/order-counter');
 const { withTransaction, isTransientTransactionError } = require('../utils/with-transaction');
 
-const MODELS = [Producto, Pedido, CartItem, Counter, Sucursal, Inventario, MovimientoStock, Venta];
+const MODELS = [Producto, Pedido, CartItem, Counter, Sucursal, Inventario, MovimientoStock, Venta, User];
 const SELLER = { _id: new Types.ObjectId(), nombre: 'Carlos' };
 
 let store;
@@ -33,7 +36,7 @@ before(async () => {
 after(disconnect);
 
 beforeEach(async () => {
-  await Promise.all([Producto, Pedido, CartItem, Inventario, MovimientoStock, Venta].map((Model) => Model.deleteMany({})));
+  await Promise.all([Producto, Pedido, CartItem, Inventario, MovimientoStock, Venta, User].map((Model) => Model.deleteMany({})));
   store = await inventoryService.getMainStore();
 });
 
@@ -45,7 +48,8 @@ const productWithStock = async (stock, price = 1500) => {
   return producto;
 };
 
-const sell = (lineas, medioPago = 'efectivo') => ventaService.create({ sucursal: store, vendedor: SELLER, lineas, medioPago });
+const sell = (lineas, medioPago = 'efectivo', clienteId) =>
+  ventaService.create({ sucursal: store, vendedor: SELLER, lineas, medioPago, clienteId });
 
 const stockOf = async (productId) => {
   const [row, producto, movements] = await Promise.all([
@@ -109,12 +113,45 @@ test('a store sale and a web order racing for the last unit: exactly one gets it
   assert.equal((await Venta.countDocuments()) + (await Pedido.countDocuments({ stockReservado: true })), 1);
 });
 
-test('the catalog for the sales screen shows the store stock', async () => {
+test('the catalog for the sales screen shows the store stock and the wholesale price', async () => {
   const cera = await productWithStock(4);
+  await Producto.updateOne({ _id: cera._id }, { precioMayorista: 1000 });
 
   const catalog = await ventaService.listCatalog(store._id);
 
   const row = catalog.find((p) => String(p._id) === String(cera._id));
   assert.equal(row.stock, 4);
-  assert.equal(row.precioMayorista, undefined);
+  // Lets the screen preview a mayorista sale (the server prices it anyway)
+  assert.equal(row.precioMayorista, 1000);
+});
+
+test('a client registered at the store is a minorista web account, found by phone, and cannot be registered twice', async (t) => {
+  const invites = [];
+  t.mock.method(passwordResetService, 'sendInviteMail', async (user, options) => invites.push(options));
+
+  const { cliente, inviteSent } = await clienteService.create({ name: 'Caro', phone: '+5491145678901', email: 'Caro@Mail.com' });
+
+  assert.equal(inviteSent, true);
+  assert.deepEqual(invites, [{ days: 7 }]);
+  const saved = await User.findById(cliente._id).lean();
+  assert.equal(saved.role, 'minorista');
+  assert.equal(saved.email, 'caro@mail.com');
+  assert.match(saved.password, /^\$2[aby]\$/);
+  assert.deepEqual((await clienteService.search('4567 8901')).map((c) => c.name), ['Caro']);
+  await assert.rejects(clienteService.create({ name: 'Otra', phone: '+5491100000000', email: 'caro@mail.com' }), {
+    code: 'CLIENT_EXISTS',
+  });
+});
+
+test('a sale to a mayorista client is priced at the wholesale price and keeps the client', async () => {
+  const cera = await productWithStock(5, 1500);
+  await Producto.updateOne({ _id: cera._id }, { precioMayorista: 1000 });
+  const taller = await User.create({ email: 'taller@mail.com', password: 'secreto123', name: 'Taller', role: 'mayorista' });
+
+  const venta = await sell([{ productId: cera._id, cantidad: 2 }], 'transferencia', taller._id);
+
+  assert.equal(venta.lineas[0].precioUnitario, 1000);
+  assert.equal(venta.total, 2000);
+  assert.equal(String(venta.cliente), String(taller._id));
+  assert.equal(venta.clienteNombre, 'Taller');
 });

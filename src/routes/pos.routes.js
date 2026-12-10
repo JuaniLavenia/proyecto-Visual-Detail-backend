@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { body, param } = require('express-validator');
+const { body, param, query } = require('express-validator');
 const { authenticate } = require('../middleware/auth.middleware');
 const { isAdmin } = require('../middleware/admin.middleware');
 const { authenticateStore, requireSeller } = require('../middleware/store.middleware');
@@ -8,6 +8,8 @@ const { requestValidation } = require('../middleware/common.middleware');
 const { sessionLimiter } = require('../middleware/rate-limiter');
 const pos = require('../controllers/pos.controller');
 const { MEDIOS_PAGO } = require('../models/Venta');
+const { normalizePhone, PHONE_INVALID_MESSAGE } = require('../validators/pedido.validators');
+const { MAX_NAME_LENGTH } = require('../validators/user.validators');
 
 const PIN_PATTERN = /^\d{4,6}$/;
 const PIN_MESSAGE = 'El PIN tiene que tener entre 4 y 6 números';
@@ -120,9 +122,55 @@ router.post(
     body('medioPago')
       .isIn(MEDIOS_PAGO)
       .withMessage(`Medio de pago inválido. Debe ser: ${MEDIOS_PAGO.join(', ')}`),
+    // Without client the sale is for consumidor final
+    body('clienteId').optional({ values: 'null' }).isMongoId().withMessage('Cliente inválido'),
   ],
   requestValidation,
   pos.createSale
+);
+
+// ---------- store account + active seller: clients ----------
+
+const MAX_CLIENT_SEARCH = 60;
+
+router.get(
+  '/pos/clientes',
+  authenticateStore,
+  requireSeller,
+  [query('q').optional().isString().isLength({ max: MAX_CLIENT_SEARCH }).withMessage('Búsqueda demasiado larga')],
+  requestValidation,
+  pos.searchClients
+);
+
+// Role is never read from the body: a client created here is always minorista
+router.post(
+  '/pos/clientes',
+  authenticateStore,
+  requireSeller,
+  [
+    body('name')
+      .isString()
+      .withMessage('El nombre es obligatorio')
+      .bail()
+      .trim()
+      .isLength({ min: 1, max: MAX_NAME_LENGTH })
+      .withMessage(`El nombre es obligatorio (hasta ${MAX_NAME_LENGTH} caracteres)`),
+    body('phone')
+      .custom((value) => normalizePhone(value) !== null)
+      .withMessage(PHONE_INVALID_MESSAGE)
+      .bail()
+      .customSanitizer(normalizePhone),
+    body('email')
+      .isString()
+      .withMessage('Email inválido')
+      .bail()
+      .trim()
+      .toLowerCase()
+      .isEmail()
+      .withMessage('Email inválido'),
+  ],
+  requestValidation,
+  pos.createClient
 );
 
 router.get(

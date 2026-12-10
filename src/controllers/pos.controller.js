@@ -2,6 +2,7 @@ const { asyncHandler } = require('../middleware/error.middleware');
 const { success } = require('../utils/response-formatter');
 const vendedorService = require('../services/vendedor.service');
 const ventaService = require('../services/venta.service');
+const clienteService = require('../services/pos-cliente.service');
 
 // ---------- admin ----------
 
@@ -62,6 +63,7 @@ const createSale = asyncHandler(async (req, res) => {
     // Only product and quantity: prices always come from the catalog
     lineas: req.body.lineas.map(({ productId, cantidad }) => ({ productId, cantidad })),
     medioPago: req.body.medioPago,
+    ...(req.body.clienteId && { clienteId: req.body.clienteId }),
   });
   res.status(201).json(success(venta, 'Venta registrada'));
 });
@@ -70,7 +72,24 @@ const getSale = asyncHandler(async (req, res) => {
   res.json(success(await ventaService.findForStore(req.params.id, req.sucursal._id)));
 });
 
+// ---------- clients (store account + active seller) ----------
+
+const searchClients = asyncHandler(async (req, res) => {
+  res.json(success(await clienteService.search(req.query.q)));
+});
+
+const createClient = asyncHandler(async (req, res) => {
+  const { name, phone, email } = req.body;
+  const result = await clienteService.create({ name, phone, email });
+  const message = result.inviteSent
+    ? 'Cliente registrado. Le enviamos un correo para que defina su contraseña'
+    : 'Cliente registrado, pero no se pudo enviar el correo de invitación';
+  res.status(201).json(success(result, message));
+});
+
 module.exports = {
+  searchClients,
+  createClient,
   listCatalog,
   createSale,
   getSale,

@@ -11,10 +11,12 @@ const isDevelopment = () => process.env.NODE_ENV === 'development';
 const { isTransientTransactionError } = require('../utils/with-transaction');
 
 class AppError extends Error {
-  constructor(message, statusCode, code = null) {
+  constructor(message, statusCode, code = null, details = undefined) {
     super(message);
     this.statusCode = statusCode;
     this.code = code;
+    // Optional data the client needs to act on the error (sent as error.details)
+    if (details !== undefined) this.details = details;
     this.isOperational = true;
     Error.captureStackTrace(this, this.constructor);
   }
@@ -81,7 +83,8 @@ const errorMiddleware = (err, req, res, next) => {
     success: false,
     error: {
       message,
-      ...(code && { code })
+      ...(code && { code }),
+      ...(err.isOperational && err.details !== undefined && { details: err.details })
     }
   };
 

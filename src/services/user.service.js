@@ -284,7 +284,7 @@ class UserService {
    * Admin creates a user with a random password. Returns the saved document
    * (the invite link is signed with its password hash); never expose it as is.
    */
-  async createByAdmin({ email, name, role, sucursal } = {}) {
+  async createByAdmin({ email, name, role, sucursal, phone } = {}) {
     const normalizedEmail = String(email).trim().toLowerCase();
     await this.assertEmailAvailable(normalizedEmail);
 
@@ -296,6 +296,7 @@ class UserService {
       role: role || 'minorista',
       password: randomPassword(),
       ...(name !== undefined && { name }),
+      ...(phone !== undefined && { phone }),
       ...(store !== undefined && { sucursal: store }),
     });
 

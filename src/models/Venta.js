@@ -27,8 +27,9 @@ const ventaSchema = new Schema(
     sucursal: { type: Schema.Types.ObjectId, ref: 'Sucursal', required: true, index: true },
     vendedor: { type: Schema.Types.ObjectId, ref: 'Vendedor', required: true },
     vendedorNombre: { type: String, required: true },
-    // null = consumidor final (registered clients arrive in U5)
+    // null = consumidor final; the name is a snapshot for the ticket
     cliente: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    clienteNombre: { type: String, default: null },
     lineas: {
       type: [lineaSchema],
       validate: {

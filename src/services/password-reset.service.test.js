@@ -302,3 +302,16 @@ test('resetPassword rejects a token issued for another user', async () => {
     code: 'INVALID_RESET_TOKEN',
   });
 });
+
+test('sendInviteMail can issue a 7-day invite (clients created at the store) and says so', async () => {
+  await passwordResetService.sendInviteMail(fakeUser, { days: 7 });
+
+  const [mail] = sentMails;
+  assert.match(mail.html, /7 días/);
+  assert.match(mail.text, /7 días/);
+  assert.doesNotMatch(mail.html, /72 horas/);
+  const prefix = `${config.get('app.frontendUrl')}/reset/${USER_ID}?token=`;
+  const link = mail.html.match(/href="([^"]+)"/)[1];
+  const decoded = jwt.verify(decodeURIComponent(link.slice(prefix.length)), config.get('jwt.secret') + PASSWORD_HASH);
+  assert.equal(decoded.exp - decoded.iat, 7 * 24 * 60 * 60);
+});

@@ -781,3 +781,11 @@ test('getCounts also counts store accounts', async () => {
 
   assert.equal(counts.sucursales, 1);
 });
+
+test('createByAdmin stores the contact phone when given', async () => {
+  stubSave();
+
+  const user = await userService.createByAdmin({ email: 'c@mail.com', name: 'Caro', phone: '+5491145678901' });
+
+  assert.equal(user.phone, '+5491145678901');
+});
