@@ -1,0 +1,320 @@
+const { test, beforeEach, afterEach } = require('node:test');
+const assert = require('node:assert/strict');
+
+// Must load first: pins the test environment and blocks DB connections
+const {
+  app,
+  ADMIN_ID,
+  USER_ID,
+  accessTokenFor,
+  bearer,
+  stub,
+  spy,
+  restoreStubs,
+  fakeUser,
+  stubUsers,
+} = require('../test-helpers/http-app');
+const request = require('supertest');
+const jwt = require('jsonwebtoken');
+
+const config = require('../config');
+const Sucursal = require('../models/Sucursal');
+const productService = require('../services/product.service');
+const vendedorService = require('../services/vendedor.service');
+
+const STORE_USER_ID = '64b7f0c2a1b2c3d4e5f60704';
+const OTHER_STORE_USER_ID = '64b7f0c2a1b2c3d4e5f60705';
+const SUCURSAL_ID = '64b7f0c2a1b2c3d4e5f60801';
+const VENDEDOR_ID = '64b7f0c2a1b2c3d4e5f60901';
+const SUCURSAL = { _id: SUCURSAL_ID, nombre: 'Local principal', principal: true, activa: true };
+
+let sucursales;
+
+beforeEach(() => {
+  stubUsers(
+    fakeUser(ADMIN_ID, { role: 'admin' }),
+    fakeUser(USER_ID),
+    fakeUser(STORE_USER_ID, { role: 'sucursal', sucursal: SUCURSAL_ID }),
+    fakeUser(OTHER_STORE_USER_ID, { role: 'sucursal', sucursal: SUCURSAL_ID })
+  );
+  sucursales = new Map([[SUCURSAL_ID, SUCURSAL]]);
+  stub(Sucursal, 'findById', (id) => ({ lean: async () => sucursales.get(String(id)) || null }));
+});
+
+afterEach(restoreStubs);
+
+const send = (method, path, { token, body, headers = {} } = {}) => {
+  let req = request(app)[method](path).set(headers);
+  if (token) req = req.set(bearer(token));
+  return body ? req.send(body) : req;
+};
+
+const storeToken = () => accessTokenFor(STORE_USER_ID);
+
+const sellerToken = (payload = {}, expiresIn = '12h') =>
+  jwt.sign(
+    { type: 'seller', uid: STORE_USER_ID, sid: SUCURSAL_ID, vid: VENDEDOR_ID, ...payload },
+    config.get('jwt.secret'),
+    { expiresIn }
+  );
+
+// ---------- the store account only reaches the sales mode ----------
+
+const SHOP_ROUTES = [
+  { name: 'cart', method: 'get', path: `/api/cart/${STORE_USER_ID}` },
+  { name: 'order create', method: 'post', path: '/api/pedidos', body: {} },
+  { name: 'admin users list', method: 'get', path: '/api/users' },
+  { name: 'own profile', method: 'get', path: `/api/user/${STORE_USER_ID}` },
+];
+
+for (const route of SHOP_ROUTES) {
+  test(`a store account is refused on ${route.method.toUpperCase()} ${route.path} (${route.name})`, async () => {
+    const res = await send(route.method, route.path, { token: storeToken(), body: route.body });
+
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'STORE_ACCOUNT_RESTRICTED');
+    assert.equal(res.body.error.message, 'Esta cuenta solo puede usar el modo venta');
+  });
+}
+
+test('a store account can still browse the public catalog (retail view)', async () => {
+  const findAll = stub(productService, 'findAll', spy({ products: [{ _id: 'p1', name: 'Cera', price: 10, precioMayorista: 7 }], currentPage: 1, totalPages: 1, totalProducts: 1 }));
+
+  const res = await send('get', '/api/productos', { token: storeToken() });
+
+  assert.equal(res.status, 200);
+  assert.equal(findAll.calls.length, 1);
+  assert.equal(res.body.data[0].precioMayorista, undefined);
+});
+
+// ---------- sales-mode routes only accept a store account ----------
+
+const POS_ROUTES = [
+  { method: 'get', path: '/api/pos/vendedores' },
+  { method: 'post', path: '/api/pos/vendedor-activo', body: { vendedorId: VENDEDOR_ID, pin: '1234' } },
+  { method: 'get', path: '/api/pos/sesion' },
+];
+
+for (const route of POS_ROUTES) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+
+  test(`${label} rejects a request without token with 401`, async () => {
+    const res = await send(route.method, route.path, { body: route.body });
+    assert.equal(res.status, 401);
+  });
+
+  for (const [who, uid] of [['customer', USER_ID], ['admin', ADMIN_ID]]) {
+    test(`${label} refuses a ${who} with 403 STORE_ACCOUNT_REQUIRED`, async () => {
+      const res = await send(route.method, route.path, { token: accessTokenFor(uid), body: route.body });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
+    });
+  }
+}
+
+test('a store account whose store was deactivated is refused with 403 STORE_INACTIVE', async () => {
+  sucursales.set(SUCURSAL_ID, { ...SUCURSAL, activa: false });
+
+  const res = await send('get', '/api/pos/vendedores', { token: storeToken() });
+
+  assert.equal(res.status, 403);
+  assert.equal(res.body.error.code, 'STORE_INACTIVE');
+});
+
+test('GET /api/pos/vendedores lists the active sellers of the account store', async () => {
+  const list = stub(vendedorService, 'listForStore', spy([{ _id: VENDEDOR_ID, nombre: 'Carlos' }]));
+
+  const res = await send('get', '/api/pos/vendedores', { token: storeToken() });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, [{ _id: VENDEDOR_ID, nombre: 'Carlos' }]);
+  assert.equal(String(list.calls[0][0]), SUCURSAL_ID);
+});
+
+test('POST /api/pos/vendedor-activo validates the seller id and a 4-6 digit PIN', async () => {
+  const select = stub(vendedorService, 'selectSeller', spy({}));
+
+  for (const body of [{ pin: '1234' }, { vendedorId: 'x', pin: '1234' }, { vendedorId: VENDEDOR_ID, pin: '12a4' }, { vendedorId: VENDEDOR_ID, pin: '123' }, { vendedorId: VENDEDOR_ID, pin: 1234 }]) {
+    const res = await send('post', '/api/pos/vendedor-activo', { token: storeToken(), body });
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.equal(select.calls.length, 0);
+});
+
+test('POST /api/pos/vendedor-activo passes the store, account and PIN to the service', async () => {
+  const session = { token: 'seller-token', vendedor: { _id: VENDEDOR_ID, nombre: 'Carlos' } };
+  const select = stub(vendedorService, 'selectSeller', spy(session));
+
+  const res = await send('post', '/api/pos/vendedor-activo', {
+    token: storeToken(),
+    body: { vendedorId: VENDEDOR_ID, pin: '1234' },
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, session);
+  const [args] = select.calls[0];
+  assert.equal(String(args.sucursalId), SUCURSAL_ID);
+  assert.equal(String(args.userId), STORE_USER_ID);
+  assert.equal(args.vendedorId, VENDEDOR_ID);
+  assert.equal(args.pin, '1234');
+});
+
+// ---------- active seller (X-Seller-Token) ----------
+
+const stubActiveSeller = (vendedor = { _id: VENDEDOR_ID, nombre: 'Carlos', activo: true, sucursales: [SUCURSAL_ID] }) =>
+  stub(vendedorService, 'findActiveForStore', spy(vendedor));
+
+test('GET /api/pos/sesion returns the store and the active seller', async () => {
+  stubActiveSeller();
+
+  const res = await send('get', '/api/pos/sesion', { token: storeToken(), headers: { 'X-Seller-Token': sellerToken() } });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, {
+    sucursal: { _id: SUCURSAL_ID, nombre: 'Local principal' },
+    vendedor: { _id: VENDEDOR_ID, nombre: 'Carlos' },
+  });
+});
+
+test('GET /api/pos/sesion without a seller answers 403 SELLER_REQUIRED (never 401, which would log the store out)', async () => {
+  const res = await send('get', '/api/pos/sesion', { token: storeToken() });
+
+  assert.equal(res.status, 403);
+  assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+});
+
+for (const [name, token] of [
+  ['garbage', () => 'not-a-token'],
+  ['expired', () => sellerToken({}, '-1s')],
+  ['an access token', () => accessTokenFor(STORE_USER_ID)],
+  ['issued to another store account', () => sellerToken({ uid: OTHER_STORE_USER_ID })],
+  ['issued for another store', () => sellerToken({ sid: '64b7f0c2a1b2c3d4e5f60899' })],
+]) {
+  test(`GET /api/pos/sesion refuses a seller token that is ${name} with 403 SELLER_REQUIRED`, async () => {
+    const findSeller = stubActiveSeller();
+
+    const res = await send('get', '/api/pos/sesion', { token: storeToken(), headers: { 'X-Seller-Token': token() } });
+
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+    assert.equal(findSeller.calls.length, 0);
+  });
+}
+
+test('GET /api/pos/sesion refuses a seller deactivated after selecting', async () => {
+  stubActiveSeller(null);
+
+  const res = await send('get', '/api/pos/sesion', { token: storeToken(), headers: { 'X-Seller-Token': sellerToken() } });
+
+  assert.equal(res.status, 403);
+  assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+});
+
+// ---------- admin: sellers and stores ----------
+
+const ADMIN_SELLER_ROUTES = [
+  { method: 'get', path: '/api/vendedores' },
+  { method: 'post', path: '/api/vendedores', body: { nombre: 'Carlos', pin: '1234' } },
+  { method: 'patch', path: `/api/vendedores/${VENDEDOR_ID}`, body: { activo: false } },
+  { method: 'get', path: '/api/sucursales' },
+];
+
+for (const route of ADMIN_SELLER_ROUTES) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+  for (const [who, uid, code] of [
+    ['customer', USER_ID, 'ADMIN_REQUIRED'],
+    ['store account', STORE_USER_ID, 'STORE_ACCOUNT_RESTRICTED'],
+  ]) {
+    test(`${label} refuses a ${who} with 403 ${code}`, async () => {
+      const res = await send(route.method, route.path, { token: accessTokenFor(uid), body: route.body });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, code);
+    });
+  }
+}
+
+test('POST /api/vendedores validates name, PIN and stores', async () => {
+  const create = stub(vendedorService, 'create', spy({}));
+
+  for (const body of [
+    { pin: '1234' },
+    { nombre: '   ', pin: '1234' },
+    { nombre: 'Carlos' },
+    { nombre: 'Carlos', pin: '12' },
+    { nombre: 'Carlos', pin: '1234567' },
+    { nombre: 'Carlos', pin: '1234', sucursales: ['x'] },
+    { nombre: 'Carlos', pin: '1234', sucursales: [] },
+  ]) {
+    const res = await send('post', '/api/vendedores', { token: accessTokenFor(ADMIN_ID), body });
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.equal(create.calls.length, 0);
+});
+
+test('POST /api/vendedores creates a seller and answers 201', async () => {
+  const created = { _id: VENDEDOR_ID, nombre: 'Carlos', activo: true, sucursales: [SUCURSAL_ID] };
+  const create = stub(vendedorService, 'create', spy(created));
+
+  const res = await send('post', '/api/vendedores', {
+    token: accessTokenFor(ADMIN_ID),
+    body: { nombre: ' Carlos ', pin: '1234', sucursales: [SUCURSAL_ID] },
+  });
+
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body.data, created);
+  assert.deepEqual(create.calls[0][0], { nombre: 'Carlos', pin: '1234', sucursales: [SUCURSAL_ID] });
+});
+
+test('PATCH /api/vendedores/:id only accepts nombre, pin, sucursales and activo', async () => {
+  const update = stub(vendedorService, 'update', spy({}));
+
+  for (const body of [{}, { pinHash: 'x' }, { activo: 'false' }, { pin: '12' }]) {
+    const res = await send('patch', `/api/vendedores/${VENDEDOR_ID}`, { token: accessTokenFor(ADMIN_ID), body });
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.equal(update.calls.length, 0);
+
+  const res = await send('patch', `/api/vendedores/${VENDEDOR_ID}`, {
+    token: accessTokenFor(ADMIN_ID),
+    body: { activo: false, pin: '987654' },
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(update.calls[0], [VENDEDOR_ID, { activo: false, pin: '987654' }]);
+});
+
+test('GET /api/sucursales lists the stores for an admin', async () => {
+  stub(vendedorService, 'listStores', spy([SUCURSAL]));
+
+  const res = await send('get', '/api/sucursales', { token: accessTokenFor(ADMIN_ID) });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, [SUCURSAL]);
+});
+
+// ---------- admin: store accounts are regular users with role "sucursal" ----------
+
+const userService = require('../services/user.service');
+
+test('PATCH /api/users/:id accepts role sucursal with a store, and refuses a malformed store id', async () => {
+  const update = stub(userService, 'updateByAdmin', spy({ _id: USER_ID }));
+
+  const bad = await send('patch', `/api/users/${USER_ID}`, { token: accessTokenFor(ADMIN_ID), body: { role: 'sucursal', sucursal: 'x' } });
+  assert.equal(bad.status, 400);
+  assert.equal(update.calls.length, 0);
+
+  const ok = await send('patch', `/api/users/${USER_ID}`, {
+    token: accessTokenFor(ADMIN_ID),
+    body: { role: 'sucursal', sucursal: SUCURSAL_ID },
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(update.calls[0][2], { role: 'sucursal', sucursal: SUCURSAL_ID });
+});
+
+test('PUT /api/users/:id/role accepts the sucursal role', async () => {
+  const updateRole = stub(userService, 'updateRole', spy({ _id: USER_ID, role: 'sucursal' }));
+
+  const res = await send('put', `/api/users/${USER_ID}/role`, { token: accessTokenFor(ADMIN_ID), body: { role: 'sucursal' } });
+
+  assert.equal(res.status, 200);
+  assert.equal(updateRole.calls[0][2], 'sucursal');
+});

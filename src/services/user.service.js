@@ -11,6 +11,24 @@ const Favorite = require('../models/Favorite');
 const { sanitizeUpdateQuery } = require('../utils/query-sanitizer');
 const { AppError } =require('../middleware/error.middleware');
 const { escapeRegex } = require('./product-query');
+const Sucursal = require('../models/Sucursal');
+const { getMainStore } = require('./inventory.service');
+
+const STORE_ROLE = 'sucursal';
+
+/**
+ * The store a "sucursal" account sells for: the given one (it must exist)
+ * or, when none is given, the main store.
+ */
+const resolveAccountStore = async (sucursal) => {
+  if (sucursal === undefined || sucursal === null || sucursal === '') {
+    return (await getMainStore())._id;
+  }
+  if (!(await Sucursal.exists({ _id: sucursal }))) {
+    throw new AppError('La sucursal no existe', 400, 'SUCURSAL_NOT_FOUND');
+  }
+  return sucursal;
+};
 
 const notFoundError = () => new AppError('Usuario no encontrado', 404, 'USER_NOT_FOUND');
 const emailInUseError = () =>
@@ -46,7 +64,7 @@ const randomPassword = () => crypto.randomBytes(32).toString('hex');
 // Missing `isActive` counts as active (legacy documents)
 const ACTIVE_ADMINS_FILTER = () => ({ role: 'admin', isActive: { $ne: false } });
 
-const USER_ROLES = ['minorista', 'mayorista', 'admin'];
+const USER_ROLES = ['minorista', 'mayorista', 'admin', STORE_ROLE];
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 20;
 
@@ -136,11 +154,12 @@ class UserService {
    * KPI counts over ALL users (independent of list filters)
    */
   async getCounts() {
-    const [total, admins, mayoristas, minoristas, inactive] = await Promise.all([
+    const [total, admins, mayoristas, minoristas, sucursales, inactive] = await Promise.all([
       User.countDocuments({}),
       User.countDocuments({ role: 'admin' }),
       User.countDocuments({ role: 'mayorista' }),
       User.countDocuments({ role: 'minorista' }),
+      User.countDocuments({ role: STORE_ROLE }),
       User.countDocuments(STATUS_FILTERS.inactive()),
     ]);
 
@@ -149,6 +168,7 @@ class UserService {
       admins,
       mayoristas,
       minoristas,
+      sucursales,
       active: total - inactive,
       inactive,
     };
@@ -264,15 +284,19 @@ class UserService {
    * Admin creates a user with a random password. Returns the saved document
    * (the invite link is signed with its password hash); never expose it as is.
    */
-  async createByAdmin({ email, name, role } = {}) {
+  async createByAdmin({ email, name, role, sucursal } = {}) {
     const normalizedEmail = String(email).trim().toLowerCase();
     await this.assertEmailAvailable(normalizedEmail);
+
+    // A store account is bound to a store; any other role ignores it
+    const store = role === STORE_ROLE ? await resolveAccountStore(sucursal) : undefined;
 
     const user = new User({
       email: normalizedEmail,
       role: role || 'minorista',
       password: randomPassword(),
       ...(name !== undefined && { name }),
+      ...(store !== undefined && { sucursal: store }),
     });
 
     try {
@@ -298,6 +322,26 @@ class UserService {
     const deactivate = updates.isActive === false && user.isActive !== false;
     const guarded = await this.assertAdminSafety(user, actorId, { roleChange, deactivate });
 
+    // Store binding: set when the account is (or becomes) a store account,
+    // cleared when it stops being one
+    const nextRole = roleChange ? updates.role : user.role;
+    let storeChange = false;
+    let nextStore;
+    if (nextRole === STORE_ROLE) {
+      if (roleChange || updates.sucursal !== undefined) {
+        nextStore = updates.sucursal !== undefined || !user.sucursal
+          ? await resolveAccountStore(updates.sucursal)
+          : user.sucursal;
+        storeChange = String(nextStore) !== String(user.sucursal);
+      }
+    } else if (updates.sucursal !== undefined && updates.sucursal !== null) {
+      throw new AppError(
+        'Solo una cuenta de sucursal puede tener sucursal',
+        400,
+        'SUCURSAL_ONLY_FOR_STORE_ACCOUNTS'
+      );
+    }
+
     if (updates.email !== undefined) {
       const email = String(updates.email).trim().toLowerCase();
       if (email !== user.email) {
@@ -310,11 +354,17 @@ class UserService {
     }
     if (roleChange) {
       user.role = updates.role;
+      if (updates.role !== STORE_ROLE) {
+        user.sucursal = undefined;
+      }
+    }
+    if (storeChange) {
+      user.sucursal = nextStore;
     }
     if (updates.isActive !== undefined) {
       user.isActive = updates.isActive;
     }
-    if (roleChange || deactivate) {
+    if (roleChange || deactivate || storeChange) {
       // Single session: clearing the refresh token logs the user out
       user.refreshToken = null;
     }

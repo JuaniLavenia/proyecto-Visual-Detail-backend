@@ -81,6 +81,12 @@ const config = convict({
       format: 'String',
       default: '7d',
       env: 'JWT_REFRESH_EXPIRY'
+    },
+    sellerExpiry: {
+      doc: 'Active seller token expiry (sales mode); about one working day',
+      format: 'String',
+      default: '12h',
+      env: 'JWT_SELLER_EXPIRY'
     }
   },
   app: {

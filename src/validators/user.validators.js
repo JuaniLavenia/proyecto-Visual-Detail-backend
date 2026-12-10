@@ -3,9 +3,9 @@ const { normalizePhone, PHONE_INVALID_MESSAGE } = require('./pedido.validators')
 
 const MAX_SEARCH_LENGTH = 100;
 const MAX_NAME_LENGTH = 80;
-const ADMIN_EDITABLE_FIELDS = ['name', 'email', 'role', 'isActive'];
+const ADMIN_EDITABLE_FIELDS = ['name', 'email', 'role', 'isActive', 'sucursal'];
 const PROFILE_EDITABLE_FIELDS = ['name', 'phone'];
-const ROLE_VALUES = ['minorista', 'mayorista', 'admin'];
+const ROLE_VALUES = ['minorista', 'mayorista', 'admin', 'sucursal'];
 const STATUS_VALUES = ['active', 'inactive'];
 const SORT_VALUES = ['newest', 'email'];
 
@@ -67,12 +67,20 @@ const roleField = () =>
     .isIn(ROLE_VALUES)
     .withMessage(`Role inválido. Debe ser: ${ROLE_VALUES.join(', ')}`);
 
+// The store of a "sucursal" account (optional: the main store by default)
+const sucursalField = () =>
+  body('sucursal')
+    .optional()
+    .isMongoId()
+    .withMessage('Sucursal inválida');
+
 // POST /users - admin creates a user (no password: an invite mail is sent)
 // A missing email fails isString, so it is required here
 const createUserValidation = [
   emailField(),
   nameField(),
   roleField(),
+  sucursalField(),
 ];
 
 // PATCH /users/:id - admin edits a user
@@ -88,6 +96,7 @@ const updateUserValidation = [
   emailField().optional(),
   nameField(),
   roleField(),
+  sucursalField(),
   // Real JSON boolean only: the string "false" would be truthy downstream
   body('isActive')
     .optional()

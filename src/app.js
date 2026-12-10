@@ -62,6 +62,7 @@ app.use("/api", require("./routes/productos"));
 app.use("/api", require("./routes/pedidos"));
 app.use("/api", require("./routes/favorites.routes"));
 app.use("/api", require("./routes/cart.routes"));
+app.use("/api", require("./routes/pos.routes"));
 app.use("/api", require("./routes/auth.router"));
 
 // Error handling middleware (must be after all routes)
