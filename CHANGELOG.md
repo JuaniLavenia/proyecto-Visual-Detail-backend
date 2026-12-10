@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.7.0...v1.8.0) (2026-12-10)
+
+
+### Features
+
+* **pos:** store accounts and sellers with PIN for the sales mode ([#42](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/42)) ([7a4f8fd](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/7a4f8fd3024a95a35eba58d0786b1e7b379c0764))
+
 ## [1.7.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.6.0...v1.7.0) (2026-12-10)
 
 
