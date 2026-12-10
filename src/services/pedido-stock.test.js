@@ -285,3 +285,65 @@ test('an order changed by someone else in the meantime is a 409 and nothing is k
   });
   assert.deepEqual(session.events, ['start', 'abort', 'end']);
 });
+
+// ---------- write conflicts (concurrent orders / status changes) ----------
+
+const writeConflict = () =>
+  Object.assign(new Error('WriteConflict'), {
+    code: 112,
+    hasErrorLabel: (label) => label === 'TransientTransactionError',
+  });
+
+test('an order that loses a write conflict on the stock is retried in a new transaction', async () => {
+  const session = fakeSession();
+  const { saved, cartClears } = stubCreate();
+  let attempts = 0;
+  stub(inventoryService, 'reserveMainStock', async () => {
+    attempts += 1;
+    if (attempts === 1) throw writeConflict();
+    return [];
+  });
+
+  const pedido = await pedidoService.createForUser({ _id: USER_ID, phone: '+541123456789' }, { productos: PRODUCTOS });
+
+  assert.equal(attempts, 2);
+  assert.equal(saved.length, 2, 'a fresh order document per attempt');
+  assert.equal(saved[1][0], pedido);
+  assert.deepEqual(cartClears, [session], 'the cart is cleared once, by the attempt that commits');
+  assert.deepEqual(session.events, ['start', 'abort', 'end', 'start', 'commit', 'end']);
+});
+
+test('the retry of the last unit ends in OUT_OF_STOCK, never in a server error', async () => {
+  fakeSession();
+  stubCreate();
+  const outOfStock = new AppError('No hay stock suficiente de: Cera (sin stock)', 409, 'OUT_OF_STOCK');
+  let attempts = 0;
+  stub(inventoryService, 'reserveMainStock', async () => {
+    attempts += 1;
+    throw attempts === 1 ? writeConflict() : outOfStock;
+  });
+
+  await assert.rejects(
+    pedidoService.createForUser({ _id: USER_ID, phone: '+541123456789' }, { productos: PRODUCTOS }),
+    (err) => err === outOfStock
+  );
+  assert.equal(attempts, 2);
+});
+
+test('a status change that loses a write conflict is re-read and applied again', async () => {
+  const session = fakeSession();
+  const inventory = spyInventory();
+  stubOrder({ estado: 'Pendiente', stockReservado: true });
+  let attempts = 0;
+  stub(Pedido, 'findOneAndUpdate', async (filter, update) => {
+    attempts += 1;
+    if (attempts === 1) throw writeConflict();
+    return { _id: ORDER_ID, ...update.$set };
+  });
+
+  const updated = await pedidoService.changeStatus(ORDER_ID, 'Cancelado');
+
+  assert.equal(updated.estado, 'Cancelado');
+  assert.equal(inventory.length, 2, 'the release runs again in the new transaction');
+  assert.deepEqual(session.events, ['start', 'abort', 'end', 'start', 'commit', 'end']);
+});

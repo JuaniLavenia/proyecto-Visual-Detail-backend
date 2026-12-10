@@ -1,10 +1,16 @@
+const WRITE_CONFLICT = 112;
+
 /**
- * Runs `work(session)` in a transaction: commits when it resolves, aborts and
- * rethrows when it fails. No automatic retry: a retried save() of an
- * already-saved document would send nothing. Requires a replica set (Atlas),
- * like withLastAdminGuard in user.service.
+ * True for errors MongoDB marks as safe to retry as a whole transaction,
+ * typically a WriteConflict: another transaction wrote the same document
+ * first (e.g. two orders taking stock of the same product).
  */
-const withTransaction = async (Model, work) => {
+const isTransientTransactionError = (err) =>
+  Boolean(err) &&
+  ((typeof err.hasErrorLabel === 'function' && err.hasErrorLabel('TransientTransactionError')) ||
+    err.code === WRITE_CONFLICT);
+
+const runOnce = async (Model, work) => {
   const session = await Model.startSession();
   try {
     session.startTransaction();
@@ -21,4 +27,26 @@ const withTransaction = async (Model, work) => {
   }
 };
 
-module.exports = { withTransaction };
+/**
+ * Runs `work(session)` in a transaction: commits when it resolves, aborts and
+ * rethrows when it fails. Requires a replica set (Atlas), like
+ * withLastAdminGuard in user.service.
+ *
+ * No retry by default: a retried save() of a document built outside `work`
+ * would send nothing. Pass `retries` only when `work` builds everything it
+ * writes on each call; then a transient error (write conflict) runs it again
+ * in a new transaction, at most `retries` more times.
+ *
+ * @param {{retries?: number}} options
+ */
+const withTransaction = async (Model, work, { retries = 0 } = {}) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await runOnce(Model, work);
+    } catch (err) {
+      if (attempt >= retries || !isTransientTransactionError(err)) throw err;
+    }
+  }
+};
+
+module.exports = { withTransaction, isTransientTransactionError };

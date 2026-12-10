@@ -18,6 +18,9 @@ const inventoryService = require('./inventory.service');
 
 const ESTADOS = ['Pendiente', 'Completado', 'Cancelado'];
 
+// Extra attempts for a transaction that lost a write conflict
+const TRANSACTION_RETRIES = 2;
+
 const orderLabel = (pedido) => `Pedido #${pedido.numeroPedido}`;
 
 // The stock an order holds; legacy lines without a product reference hold none
@@ -149,11 +152,13 @@ class PedidoService {
     const sanitizedData = sanitizeObject(pedidoData);
     const save = () => {
       if (!afterSave) return new Pedido(sanitizedData).save();
+      // A fresh document per attempt, so a write conflict (two orders taking
+      // the same product's stock at once) can safely run it again
       return withTransaction(Pedido, async (session) => {
         const pedido = await new Pedido(sanitizedData).save({ session });
         await afterSave(pedido, session);
         return pedido;
-      });
+      }, { retries: TRANSACTION_RETRIES });
     };
     try {
       return await save();
@@ -263,7 +268,9 @@ class PedidoService {
         throw new AppError('El pedido cambió mientras se actualizaba. Recargá e intentá de nuevo', 409, 'ORDER_CHANGED');
       }
       return updated;
-    });
+      // Everything is read again per attempt: a write conflict re-evaluates
+      // the transition against the winner's result
+    }, { retries: TRANSACTION_RETRIES });
   }
 
   /**
