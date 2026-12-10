@@ -318,3 +318,95 @@ test('PUT /api/users/:id/role accepts the sucursal role', async () => {
   assert.equal(res.status, 200);
   assert.equal(updateRole.calls[0][2], 'sucursal');
 });
+
+// ---------- sales (U4) ----------
+
+const ventaService = require('../services/venta.service');
+
+const SALE_ROUTES = [
+  { method: 'get', path: '/api/pos/productos' },
+  { method: 'post', path: '/api/pos/ventas', body: { lineas: [{ productId: VENDEDOR_ID, cantidad: 1 }], medioPago: 'efectivo' } },
+  { method: 'get', path: `/api/pos/ventas/${VENDEDOR_ID}` },
+];
+
+for (const route of SALE_ROUTES) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+
+  test(`${label} refuses a customer with 403 STORE_ACCOUNT_REQUIRED`, async () => {
+    const res = await send(route.method, route.path, { token: accessTokenFor(USER_ID), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
+  });
+
+  test(`${label} needs an active seller (403 SELLER_REQUIRED)`, async () => {
+    const res = await send(route.method, route.path, { token: storeToken(), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+  });
+}
+
+const asSeller = () => ({ token: storeToken(), headers: { 'X-Seller-Token': sellerToken() } });
+
+test('GET /api/pos/productos returns the catalog with the stock of the account store', async () => {
+  stubActiveSeller();
+  const list = stub(ventaService, 'listCatalog', spy([{ _id: 'p1', name: 'Cera', price: 1500, stock: 3 }]));
+
+  const res = await send('get', '/api/pos/productos', asSeller());
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, [{ _id: 'p1', name: 'Cera', price: 1500, stock: 3 }]);
+  assert.equal(String(list.calls[0][0]), SUCURSAL_ID);
+});
+
+test('POST /api/pos/ventas validates lines and payment method', async () => {
+  stubActiveSeller();
+  const create = stub(ventaService, 'create', spy({}));
+  const line = { productId: VENDEDOR_ID, cantidad: 1 };
+
+  for (const body of [
+    { medioPago: 'efectivo' },
+    { lineas: [], medioPago: 'efectivo' },
+    { lineas: [{ productId: 'x', cantidad: 1 }], medioPago: 'efectivo' },
+    { lineas: [{ ...line, cantidad: 0 }], medioPago: 'efectivo' },
+    { lineas: [{ ...line, cantidad: 1.5 }], medioPago: 'efectivo' },
+    { lineas: [{ ...line, cantidad: 1000 }], medioPago: 'efectivo' },
+    { lineas: [line] },
+    { lineas: [line], medioPago: 'cheque' },
+    { lineas: Array.from({ length: 101 }, () => line), medioPago: 'efectivo' },
+  ]) {
+    const res = await send('post', '/api/pos/ventas', { ...asSeller(), body });
+    assert.equal(res.status, 400, JSON.stringify(body).slice(0, 120));
+  }
+  assert.equal(create.calls.length, 0);
+});
+
+test('POST /api/pos/ventas records the sale for the session store and seller, never a client price', async () => {
+  stubActiveSeller();
+  const sale = { _id: 'v1', numeroVenta: 7, total: 1500 };
+  const create = stub(ventaService, 'create', spy(sale));
+
+  const res = await send('post', '/api/pos/ventas', {
+    ...asSeller(),
+    body: { lineas: [{ productId: VENDEDOR_ID, cantidad: 2, precioUnitario: 1 }], medioPago: 'mercadopago' },
+  });
+
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body.data, sale);
+  const [args] = create.calls[0];
+  assert.equal(String(args.sucursal._id), SUCURSAL_ID);
+  assert.deepEqual(args.vendedor, { _id: VENDEDOR_ID, nombre: 'Carlos' });
+  assert.deepEqual(args.lineas, [{ productId: VENDEDOR_ID, cantidad: 2 }]);
+  assert.equal(args.medioPago, 'mercadopago');
+});
+
+test('GET /api/pos/ventas/:id returns a sale of the account store', async () => {
+  stubActiveSeller();
+  const find = stub(ventaService, 'findForStore', spy({ _id: VENDEDOR_ID, numeroVenta: 7 }));
+
+  const res = await send('get', `/api/pos/ventas/${VENDEDOR_ID}`, asSeller());
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.numeroVenta, 7);
+  assert.equal(find.calls[0][0], VENDEDOR_ID);
+  assert.equal(String(find.calls[0][1]), SUCURSAL_ID);
+});

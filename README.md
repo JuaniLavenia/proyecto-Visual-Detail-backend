@@ -190,6 +190,11 @@ Los vendedores no son usuarios del sitio: no inician sesión. La cuenta del loca
 | `GET` | `/api/pos/vendedores` | Sucursal | Vendedores activos de la sucursal de la cuenta |
 | `POST` | `/api/pos/vendedor-activo` | Sucursal | `{ vendedorId, pin }` → `{ token, vendedor }`. PIN incorrecto: `400 INVALID_PIN` ("PIN incorrecto. Te quedan N intento(s)"); al 5.º seguido se bloquea 15 minutos: `429 PIN_LOCKED` |
 | `GET` | `/api/pos/sesion` | Sucursal + vendedor | Sucursal y vendedor activos. Sin vendedor válido: `403 SELLER_REQUIRED` |
+| `GET` | `/api/pos/productos` | Sucursal + vendedor | Catálogo completo para la pantalla de venta: `{ _id, name, price, capacity, stock }` con el stock de esa sucursal (la búsqueda se hace en el navegador) |
+| `POST` | `/api/pos/ventas` | Sucursal + vendedor | Registra una venta: `{ lineas: [{ productId, cantidad }], medioPago }` (`efectivo`, `transferencia`, `debito`, `credito`, `mercadopago`). Responde `201` con la venta |
+| `GET` | `/api/pos/ventas/:id` | Sucursal + vendedor | Una venta de esa sucursal (para el ticket); de otra sucursal, `404 VENTA_NOT_FOUND` |
+
+Ventas: los precios los pone el servidor con el precio minorista del catálogo (nunca los manda el cliente; los clientes registrados llegan después) y quedan copiados en la venta junto con el nombre del producto y del vendedor. Las cantidades del mismo producto se suman en una línea. El stock se descuenta en la sucursal de la cuenta en la misma transacción que la venta (movimientos `venta`, motivo `Venta #N`); si algo no alcanza responde `409 OUT_OF_STOCK` como un pedido web y no se guarda nada. Una venta y un pedido web que compiten por la última unidad nunca la venden dos veces. `numeroVenta` sale de su propio contador fuera de la transacción, así que una venta rechazada puede dejar un número salteado.
 
 "Sucursal" = cuenta con rol `sucursal` de una sucursal activa; otro rol recibe `403 STORE_ACCOUNT_REQUIRED` y una sucursal desactivada `403 STORE_INACTIVE`. Cada intento de PIN se descuenta antes de comparar, con una actualización atómica: aunque lleguen muchos intentos en paralelo, nunca se prueban más de 5 PIN por bloqueo.
 
@@ -305,6 +310,11 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
 ### Vendedor
 ```json
 { "nombre": "Carlos", "pinHash": "string (hash bcrypt, nunca se devuelve)", "sucursales": ["ObjectId"], "activo": true, "intentosFallidos": 0, "bloqueadoHasta": "Date | null" }
+```
+
+### Venta
+```json
+{ "numeroVenta": 1, "sucursal": "ObjectId", "vendedor": "ObjectId", "vendedorNombre": "Carlos", "cliente": "ObjectId | null", "lineas": [{ "producto": "ObjectId", "nombre": "Cera", "capacity": "500ml", "precioUnitario": 1500, "cantidad": 2, "subtotal": 3000 }], "total": 3000, "medioPago": "efectivo | transferencia | debito | credito | mercadopago" }
 ```
 
 ### Brand / Category
