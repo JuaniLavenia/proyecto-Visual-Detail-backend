@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.5.1...v1.6.0) (2026-12-10)
+
+
+### Features
+
+* **inventory:** track stock per store with a movement ledger ([#38](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/38)) ([3603a3a](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/3603a3a7d9c719ceaf787f9e06fd5f6936ec2bcf))
+
 ## [1.5.1](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.5.0...v1.5.1) (2026-11-30)
 
 
