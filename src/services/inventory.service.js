@@ -20,15 +20,21 @@ const MAIN_STORE_NAME = 'Local principal';
 const isValidQuantity = (cantidad) => Number.isInteger(cantidad) && cantidad >= 0;
 
 /**
- * The main store, created on first use. The unique partial index on
- * `principal` makes a concurrent creation fail instead of making two.
+ * The main store, created on first use. It is READ first: inside a
+ * transaction even a no-op upsert counts as a write on the shared store
+ * document, which made every concurrent order conflict with every other,
+ * whatever the product. The unique partial index on `principal` makes a
+ * concurrent first creation fail instead of making two.
  */
-const getMainStore = (session) =>
-  Sucursal.findOneAndUpdate(
+const getMainStore = async (session) => {
+  const store = await Sucursal.findOne({ principal: true }, null, { session }).lean();
+  if (store) return store;
+  return Sucursal.findOneAndUpdate(
     { principal: true },
     { $setOnInsert: { nombre: MAIN_STORE_NAME, principal: true, activa: true } },
     { upsert: true, new: true, session }
   ).lean();
+};
 
 /**
  * Sets the stock of products at the main store to absolute quantities,
@@ -97,6 +103,116 @@ const setMainStock = async (entries, { session, motivo }) => {
   return movements;
 };
 
+// Records the movements and mirrors each resulting balance into Product.stock
+const recordMoves = async (movements, session) => {
+  if (movements.length === 0) return;
+  await MovimientoStock.insertMany(movements, { session });
+  await Producto.bulkWrite(
+    movements.map(({ producto, saldo }) => ({
+      updateOne: { filter: { _id: producto }, update: { $set: { stock: saldo } } },
+    })),
+    { session }
+  );
+};
+
+const describeShortage = ({ nombre, disponible }) =>
+  `${nombre} (${disponible > 0 ? `quedan ${disponible}` : 'sin stock'})`;
+
+// Stock rows of `lines` at a store; without `session` it reads the latest
+// committed values, outside any transaction snapshot
+const availableByProduct = async (storeId, lines, session) => {
+  const rows = await Inventario.find(
+    { sucursal: storeId, producto: { $in: lines.map(({ productId }) => productId) } },
+    { producto: 1, cantidad: 1 },
+    session ? { session } : {}
+  ).lean();
+  return new Map(rows.map((row) => [String(row.producto), row.cantidad]));
+};
+
+const outOfStock = (short, available) =>
+  new AppError(
+    `No hay stock suficiente de: ${short
+      .map(({ productId, nombre }) => describeShortage({ nombre, disponible: available.get(String(productId)) ?? 0 }))
+      .join(', ')}`,
+    409,
+    'OUT_OF_STOCK'
+  );
+
+/**
+ * Takes stock for an order at the main store. Each line is decremented only
+ * while enough stock remains (one conditional update, safe under concurrent
+ * orders). If any line falls short it rejects with 409 OUT_OF_STOCK naming
+ * every short product; the caller's transaction then rolls back the lines
+ * already taken.
+ *
+ * @param {Array<{productId, nombre: string, cantidad: number}>} lines - one per product
+ * @param {{session, motivo: string}} options
+ * @returns {Promise<Array<object>>} the `reserva` movements recorded
+ */
+const reserveMainStock = async (lines, { session, motivo }) => {
+  if (lines.length === 0) return [];
+  const store = await getMainStore(session);
+
+  // Fail fast on the latest committed stock: a transaction retried after a
+  // write conflict sees what the others already took and answers
+  // OUT_OF_STOCK instead of colliding again. The conditional updates below
+  // remain the guarantee against overselling.
+  const latest = await availableByProduct(store._id, lines);
+  const shortNow = lines.filter(({ productId, cantidad }) => (latest.get(String(productId)) ?? 0) < cantidad);
+  if (shortNow.length > 0) throw outOfStock(shortNow, latest);
+
+  const movements = [];
+  const short = [];
+  for (const { productId, nombre, cantidad } of lines) {
+    const row = await Inventario.findOneAndUpdate(
+      { producto: productId, sucursal: store._id, cantidad: { $gte: cantidad } },
+      { $inc: { cantidad: -cantidad } },
+      { new: true, session }
+    ).lean();
+    if (row) {
+      movements.push({ producto: productId, sucursal: store._id, tipo: 'reserva', cantidad: -cantidad, saldo: row.cantidad, motivo });
+    } else {
+      short.push({ productId, nombre });
+    }
+  }
+
+  // Another order took the stock between the check above and the update
+  if (short.length > 0) {
+    throw outOfStock(short, await availableByProduct(store._id, short, session));
+  }
+
+  await recordMoves(movements, session);
+  return movements;
+};
+
+/**
+ * Gives an order's stock back to the main store. A product deleted since the
+ * order has no stock row anymore and is skipped.
+ *
+ * @param {Array<{productId, cantidad: number}>} lines
+ * @param {{session, motivo: string}} options
+ * @returns {Promise<Array<object>>} the `liberacion` movements recorded
+ */
+const releaseMainStock = async (lines, { session, motivo }) => {
+  if (lines.length === 0) return [];
+  const store = await getMainStore(session);
+
+  const movements = [];
+  for (const { productId, cantidad } of lines) {
+    const row = await Inventario.findOneAndUpdate(
+      { producto: productId, sucursal: store._id },
+      { $inc: { cantidad } },
+      { new: true, session }
+    ).lean();
+    if (row) {
+      movements.push({ producto: productId, sucursal: store._id, tipo: 'liberacion', cantidad, saldo: row.cantidad, motivo });
+    }
+  }
+
+  await recordMoves(movements, session);
+  return movements;
+};
+
 /**
  * Deletes the stock rows of deleted products at every store. Their
  * movements stay as history.
@@ -114,6 +230,8 @@ module.exports = {
   MAIN_STORE_NAME,
   getMainStore,
   setMainStock,
+  reserveMainStock,
+  releaseMainStock,
   removeProducts,
   removeAllProducts,
 };

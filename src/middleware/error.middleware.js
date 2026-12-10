@@ -8,6 +8,8 @@
 // Read per request rather than from the config default (`development`).
 const isDevelopment = () => process.env.NODE_ENV === 'development';
 
+const { isTransientTransactionError } = require('../utils/with-transaction');
+
 class AppError extends Error {
   constructor(message, statusCode, code = null) {
     super(message);
@@ -38,6 +40,12 @@ const errorMiddleware = (err, req, res, next) => {
     statusCode = 400;
     message = 'Invalid ID format';
     code = 'INVALID_ID';
+  } else if (isTransientTransactionError(err)) {
+    // Another transaction wrote the same document first and the retries (if
+    // any) ran out: nothing was saved, the client can simply try again
+    statusCode = 409;
+    message = 'Hubo otra operación al mismo tiempo. Intentá de nuevo';
+    code = 'WRITE_CONFLICT';
   } else if ((err.name === 'MongoServerError' || err.name === 'MongoError') && err.code === 11000) {
     statusCode = 409;
     message = 'Duplicate entry';

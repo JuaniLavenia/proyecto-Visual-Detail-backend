@@ -12,7 +12,8 @@
     "normalize:names": "node scripts/normalize-names.js",
     "backfill:home": "node scripts/backfill-home-taxonomy.js",
     "check:integrity": "node scripts/check-integrity.js",
-    "migrate:inventory": "node scripts/migrate-inventory.js"
+    "migrate:inventory": "node scripts/migrate-inventory.js",
+    "test:integration": "node --test --test-concurrency=1 \"src/integration/**/*.it.js\""
   },
   "keywords": [],
   "author": "",

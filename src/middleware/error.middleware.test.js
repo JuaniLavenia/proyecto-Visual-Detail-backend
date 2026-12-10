@@ -168,3 +168,22 @@ test('maps a malformed JSON body to INVALID_JSON in development without echoing 
   assert.equal(res.body.error.code, 'INVALID_JSON');
   assert.ok(!JSON.stringify(res.body).includes('secret'));
 });
+
+test('a transaction write conflict answers 409 WRITE_CONFLICT instead of a 500', () => {
+  const conflict = Object.assign(new Error('WriteConflict error: this operation conflicted with another operation'), {
+    name: 'MongoServerError',
+    code: 112,
+    hasErrorLabel: (label) => label === 'TransientTransactionError',
+  });
+
+  const res = handle(conflict);
+
+  assert.equal(res.statusCode, 409);
+  assert.deepEqual(res.body, {
+    success: false,
+    error: {
+      message: 'Hubo otra operación al mismo tiempo. Intentá de nuevo',
+      code: 'WRITE_CONFLICT',
+    },
+  });
+});

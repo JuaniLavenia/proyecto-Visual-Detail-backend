@@ -50,12 +50,26 @@ pnpm start              # Iniciar en producción (node src/server.js)
 pnpm watch              # Iniciar con node --watch
 pnpm dev                # Iniciar con nodemon (desarrollo)
 pnpm test               # Tests con node --test (no necesitan MongoDB)
+pnpm test:integration   # Tests contra un MongoDB real (transacciones, concurrencia, índices, migración); ver abajo
 pnpm seed:taxonomy      # Cargar marcas y categorías en la base configurada
 pnpm normalize:names    # Dry-run: muestra los nombres a normalizar y las colisiones; `pnpm normalize:names -- --apply` escribe
 pnpm backfill:home      # Dry-run: marca para la home las marcas/categorías activas y carga las 5 imágenes de categorías vacías; `pnpm backfill:home -- --apply` escribe
 pnpm check:integrity    # Dry-run: usuarios con más de un carrito o documento de favoritos, numeroPedido repetidos y el valor del contador; `pnpm check:integrity -- --apply` siembra el contador y construye los índices (rechaza los índices únicos con duplicados, nunca borra ni fusiona)
 pnpm migrate:inventory  # Dry-run: muestra el stock que pasa al inventario de la sucursal principal; `pnpm migrate:inventory -- --apply` escribe (idempotente, correr después de desplegar)
 ```
+
+### Tests de integración
+
+`pnpm test:integration` corre los servicios reales contra un MongoDB con replica set (Atlas) para probar lo que los tests unitarios solo simulan: pedidos concurrentes sobre el mismo stock, carreras entre cancelar y completar, el índice de sucursal principal y el script de migración.
+
+**Borran su base entera antes y después**, así que usan solo `MONGODB_TEST_URI` (nunca `MONGODB_URI`) y se niegan a correr si el nombre de la base no termina en `-it` o `-test`:
+
+```powershell
+$env:MONGODB_TEST_URI="mongodb+srv://usuario:pass@cluster/visual-it?retryWrites=true&w=majority"
+pnpm test:integration
+```
+
+También podés dejar `MONGODB_TEST_URI` en el `.env` (el valor de la terminal tiene prioridad). Usá una base descartable propia (por ejemplo `visual-it`), nunca la de QA ni la de producción.
 
 ## Configuración
 
@@ -228,6 +242,8 @@ Body para crear un pedido (el dueño sale del token; nombre y precio salen de la
 
 `telefono` es opcional si el perfil ya tiene uno; se normaliza a formato internacional (`+549...`) y se guarda también en el perfil.
 
+Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la misma transacción que el pedido y el vaciado del carrito). Si algún producto no alcanza responde `409 OUT_OF_STOCK` con un mensaje que nombra cada producto y lo que queda (por ejemplo `No hay stock suficiente de: Cera (quedan 1), Shampoo (sin stock)`) y no se crea nada. Al pasar a `Cancelado` el pedido devuelve su stock; al reabrir un cancelado (`Pendiente` o `Completado`) lo vuelve a reservar, con el mismo `409` si ya no alcanza. Si dos operaciones tocan el mismo stock o el mismo pedido a la vez, la que pierde se reintenta sola (hasta 2 veces); si igual no puede responde `409 WRITE_CONFLICT` ("Hubo otra operación al mismo tiempo. Intentá de nuevo") sin guardar nada. Un cambio de estado que ve el pedido ya modificado responde `409 ORDER_CHANGED`.
+
 ## Modelo de datos
 
 ### User
@@ -297,11 +313,14 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
   "productos": [{ "producto": "ObjectId", "nombre": "string", "cantidad": "number", "precio": "number" }],
   "total": "number",
   "estado": "Pendiente | Completado | Cancelado",
-  "telefono": "string"
+  "telefono": "string",
+  "stockReservado": "boolean"
 }
 ```
 
 `precio` es el precio unitario al momento del pedido según el rol. Los pedidos viejos pueden no tener `producto`, `precio` ni `total`.
+
+`stockReservado` indica si el pedido tiene su stock tomado. Los pedidos anteriores a las reservas no lo tienen (`false`): cancelarlos no devuelve stock que nunca descontaron.
 
 ## Seguridad
 

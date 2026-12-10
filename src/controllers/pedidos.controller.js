@@ -44,7 +44,8 @@ const cancelPedido = asyncHandler(async (req, res, next) => {
     throw new AppError('No se puede cancelar un pedido que no está pendiente', 400, 'INVALID_STATE');
   }
 
-  const updated = await pedidoService.update(req.params.id, { estado: 'Cancelado' });
+  // Re-checked inside the transaction that gives the stock back
+  const updated = await pedidoService.changeStatus(req.params.id, 'Cancelado', { onlyIfPending: true });
   res.json(success({ pedido: updated }, 'Pedido cancelado'));
 });
 
@@ -71,7 +72,7 @@ const modificarEstadoPedido = asyncHandler(async (req, res, next) => {
     }
   }
 
-  const updated = await pedidoService.update(req.params.id, { estado: nuevoEstado });
+  const updated = await pedidoService.changeStatus(req.params.id, nuevoEstado, { onlyIfPending: !isAdmin });
   res.json(success({ pedido: updated }, 'Estado actualizado'));
 });
 
@@ -121,7 +122,7 @@ const getRecentPedidos = asyncHandler(async (req, res, next) => {
 const updatePedidoStatus = asyncHandler(async (req, res, next) => {
   // The route validator restricts nuevoEstado to the order statuses
   const { nuevoEstado } = req.body;
-  const pedido = await pedidoService.update(req.params.id, { estado: nuevoEstado });
+  const pedido = await pedidoService.changeStatus(req.params.id, nuevoEstado);
   res.json(success({ pedido }, 'Estado actualizado'));
 });
 
