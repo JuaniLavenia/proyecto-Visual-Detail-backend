@@ -3,7 +3,9 @@
  * Handles product CRUD operations
  */
 
+const { Types } = require('mongoose');
 const Producto = require('../models/Product');
+const inventoryService = require('./inventory.service');
 const ProductBrand = require('../models/Brand');
 const ProductCategory = require('../models/Category');
 const { sanitizeUpdateQuery, sanitizeSort, sanitizeProjection } = require('../utils/query-sanitizer');
@@ -231,8 +233,16 @@ class ProductService {
       sanitizedData.category = validateTaxonomySelection('category', sanitizedData.category, existingCategories);
     }
 
-    const producto = new Producto(sanitizedData);
-    return await producto.save();
+    // The stock goes to the main store's inventory in the same transaction.
+    // It is read back from the saved document, already cast to a number.
+    return withTransaction(Producto, async (session) => {
+      const producto = await new Producto(sanitizedData).save({ session });
+      await inventoryService.setMainStock(
+        [{ productId: producto._id, cantidad: producto.stock }],
+        { session, motivo: 'Alta de producto' }
+      );
+      return producto;
+    });
   }
 
   /**
@@ -287,28 +297,43 @@ class ProductService {
 
     const sanitizedUpdate = sanitizeUpdateQuery({ $set: sanitizedData });
 
-    const producto = await Producto.findByIdAndUpdate(
-      id,
-      sanitizedUpdate,
-      { new: true, runValidators: true }
-    );
+    const updateProduct = async (session) => {
+      const options = { new: true, runValidators: true };
+      if (session) options.session = session;
+      const producto = await Producto.findByIdAndUpdate(id, sanitizedUpdate, options);
+      if (!producto) {
+        throw new AppError('Producto no encontrado', 404, 'PRODUCT_NOT_FOUND');
+      }
+      return producto;
+    };
 
-    if (!producto) {
-      throw new AppError('Producto no encontrado', 404, 'PRODUCT_NOT_FOUND');
+    // Only a stock edit needs a transaction: it also moves the inventory
+    if (sanitizedData.stock === undefined) {
+      return updateProduct();
     }
 
-    return producto;
+    return withTransaction(Producto, async (session) => {
+      const producto = await updateProduct(session);
+      await inventoryService.setMainStock(
+        [{ productId: producto._id, cantidad: producto.stock }],
+        { session, motivo: 'Edición de producto' }
+      );
+      return producto;
+    });
   }
 
   /**
-   * Delete product
+   * Delete product, with its stock at every store
    */
   async delete(id) {
-    const producto = await Producto.findByIdAndDelete(id);
-    if (!producto) {
-      throw new AppError('Producto no encontrado', 404, 'PRODUCT_NOT_FOUND');
-    }
-    return true;
+    return withTransaction(Producto, async (session) => {
+      const producto = await Producto.findByIdAndDelete(id, { session });
+      if (!producto) {
+        throw new AppError('Producto no encontrado', 404, 'PRODUCT_NOT_FOUND');
+      }
+      await inventoryService.removeProducts([producto._id], session);
+      return true;
+    });
   }
 
   /**
@@ -328,8 +353,23 @@ class ProductService {
       return { errors: [], total: 0, upserted: 0, modified: 0, matched: 0 };
     }
 
-    // One round-trip to Atlas: a write per row used to exceed the client timeout
-    const result = await Producto.bulkWrite(operations);
+    // New products get their _id now, so their stock can be recorded with it
+    for (const op of operations) {
+      if (op.insertOne) op.insertOne.document._id = new Types.ObjectId();
+    }
+    const stockEntries = operations.map((op) =>
+      op.insertOne
+        ? { productId: op.insertOne.document._id, cantidad: op.insertOne.document.stock }
+        : { productId: op.replaceOne.filter._id, cantidad: op.replaceOne.replacement.stock }
+    );
+
+    // One round-trip to Atlas per collection: a write per row used to exceed
+    // the client timeout
+    const result = await withTransaction(Producto, async (session) => {
+      const written = await Producto.bulkWrite(operations, { session });
+      await inventoryService.setMainStock(stockEntries, { session, motivo: 'Importación de planilla' });
+      return written;
+    });
 
     return {
       errors: [],
@@ -361,9 +401,15 @@ class ProductService {
     if (errors.length > 0) return { errors };
 
     const documents = products.map(({ product }) => product);
+    // New _ids for every product: the old stock rows go with the old catalog
     const { deletedCount } = await withTransaction(Producto, async (session) => {
       const deleted = await Producto.deleteMany({}, { session });
-      await Producto.insertMany(documents, { session });
+      const inserted = await Producto.insertMany(documents, { session });
+      await inventoryService.removeAllProducts(session);
+      await inventoryService.setMainStock(
+        inserted.map((producto) => ({ productId: producto._id, cantidad: producto.stock })),
+        { session, motivo: 'Reemplazo de catálogo' }
+      );
       return deleted;
     });
 

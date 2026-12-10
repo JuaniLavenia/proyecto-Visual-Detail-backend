@@ -24,7 +24,7 @@ src/
 ├── config/index.js      # Configuración con convict (variables de entorno)
 ├── controllers/         # Controladores (capa HTTP)
 ├── middleware/          # auth, admin, validación, errores, rate limiting
-├── models/              # Schemas de Mongoose (User, Product, Brand, Category, Cart, Favorite, Order)
+├── models/              # Schemas de Mongoose (User, Product, Brand, Category, Cart, Favorite, Order, Sucursal, Inventario, MovimientoStock)
 ├── routes/              # Definición de rutas (todas montadas bajo /api)
 ├── services/            # Lógica de negocio (separada de HTTP)
 ├── validators/          # Reglas de express-validator por recurso
@@ -39,7 +39,8 @@ scripts/
 ├── seed-taxonomy.js     # Carga inicial de marcas y categorías
 ├── normalize-names.js   # Normaliza nombres existentes (productos, marcas, categorías)
 ├── backfill-home-taxonomy.js # Marca la home y carga las imágenes de categorías (una vez)
-└── check-integrity.js   # Duplicados, contador de numeroPedido e índices antes de desplegar
+├── check-integrity.js   # Duplicados, contador de numeroPedido e índices antes de desplegar
+└── migrate-inventory.js # Pasa Product.stock al inventario de la sucursal principal (una vez)
 ```
 
 ## Scripts
@@ -53,6 +54,7 @@ pnpm seed:taxonomy      # Cargar marcas y categorías en la base configurada
 pnpm normalize:names    # Dry-run: muestra los nombres a normalizar y las colisiones; `pnpm normalize:names -- --apply` escribe
 pnpm backfill:home      # Dry-run: marca para la home las marcas/categorías activas y carga las 5 imágenes de categorías vacías; `pnpm backfill:home -- --apply` escribe
 pnpm check:integrity    # Dry-run: usuarios con más de un carrito o documento de favoritos, numeroPedido repetidos y el valor del contador; `pnpm check:integrity -- --apply` siembra el contador y construye los índices (rechaza los índices únicos con duplicados, nunca borra ni fusiona)
+pnpm migrate:inventory  # Dry-run: muestra el stock que pasa al inventario de la sucursal principal; `pnpm migrate:inventory -- --apply` escribe (idempotente, correr después de desplegar)
 ```
 
 ## Configuración
@@ -254,6 +256,17 @@ Body para crear un pedido (el dueño sale del token; nombre y precio salen de la
   "brand": "Toxic-Shine"
 }
 ```
+
+`stock` es una copia del stock de la sucursal principal (de donde vende la tienda web). La fuente de verdad es `Inventario`: solo `services/inventory.service.js` escribe stock, y actualiza `Inventario`, `MovimientoStock` y esta copia en la misma transacción.
+
+### Sucursal / Inventario / MovimientoStock
+```json
+{ "nombre": "Local principal", "principal": true, "activa": true }
+{ "producto": "ObjectId", "sucursal": "ObjectId", "cantidad": "number (entero ≥ 0, único por producto + sucursal)" }
+{ "producto": "ObjectId", "sucursal": "ObjectId", "tipo": "venta | reserva | liberacion | ajuste | reposicion", "cantidad": "number (cambio con signo)", "saldo": "number (stock después del cambio)", "motivo": "string" }
+```
+
+Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escribe stock. Borrar un producto borra su `Inventario` pero conserva sus movimientos.
 
 ### Brand / Category
 ```json
