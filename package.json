@@ -11,7 +11,8 @@
     "seed:taxonomy": "node scripts/seed-taxonomy.js",
     "normalize:names": "node scripts/normalize-names.js",
     "backfill:home": "node scripts/backfill-home-taxonomy.js",
-    "check:integrity": "node scripts/check-integrity.js"
+    "check:integrity": "node scripts/check-integrity.js",
+    "migrate:inventory": "node scripts/migrate-inventory.js"
   },
   "keywords": [],
   "author": "",

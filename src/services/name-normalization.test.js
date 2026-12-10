@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const Producto = require('../models/Product');
 const Brand = require('../models/Brand');
 const Category = require('../models/Category');
+const inventoryService = require('./inventory.service');
 const productService = require('./product.service');
 const taxonomyService = require('./taxonomy.service');
 
@@ -28,7 +29,21 @@ afterEach(() => {
 
 const leanResult = (value) => () => ({ lean: async () => value });
 
+// Product writes that set stock run in a transaction with the inventory
+// (covered by product-stock.test.js)
+const stubStockWrites = () => {
+  stub(Producto, 'startSession', async () => ({
+    startTransaction: () => {},
+    inTransaction: () => false,
+    commitTransaction: async () => {},
+    abortTransaction: async () => {},
+    endSession: async () => {},
+  }));
+  stub(inventoryService, 'setMainStock', async () => []);
+};
+
 test('product create stores the normalized name', async () => {
+  stubStockWrites();
   stub(Producto.prototype, 'save', async function save() {
     return this;
   });
@@ -71,6 +86,7 @@ test('product update without a name leaves the name untouched', async () => {
 
 test('bulk import stores the normalized product name and the canonical taxonomy names', async () => {
   let operations;
+  stubStockWrites();
   stub(Brand, 'find', leanResult([{ name: 'Toxic shine', slug: 'toxic-shine', isActive: true }]));
   stub(Category, 'find', leanResult([{ name: 'Ceras', slug: 'ceras', isActive: true }]));
   stub(Producto, 'find', leanResult([]));

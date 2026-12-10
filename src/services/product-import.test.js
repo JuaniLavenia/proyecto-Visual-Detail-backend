@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const Producto = require('../models/Product');
 const Brand = require('../models/Brand');
 const Category = require('../models/Category');
+const inventoryService = require('./inventory.service');
 const productService = require('./product.service');
 
 const restorers = [];
@@ -34,9 +35,13 @@ const CATEGORIES = [
   { name: 'Lavado', slug: 'lavado', isActive: true },
 ];
 
-// Stubs the catalog and existing products; returns what reached bulkWrite
+// Stubs the catalog, existing products and the stock writes (covered by
+// product-stock.test.js); returns what reached bulkWrite
 const setup = (existing = []) => {
   const writes = { operations: null, created: [] };
+  fakeSession();
+  stub(inventoryService, 'setMainStock', async () => []);
+  stub(inventoryService, 'removeAllProducts', async () => {});
   stub(Brand, 'find', leanResult(BRANDS));
   stub(Category, 'find', leanResult(CATEGORIES));
   stub(Producto, 'find', leanResult(existing));
@@ -83,13 +88,10 @@ test('stores the canonical brand and category names and the normalized product n
   );
 
   assert.deepEqual(result, { errors: [], total: 1, upserted: 1, modified: 0, matched: 0 });
-  assert.deepEqual(writes.operations, [
-    {
-      insertOne: {
-        document: { name: 'Cera ámbar', price: 100, stock: 1, capacity: '500ml', category: 'Ceras', brand: 'Sonax' },
-      },
-    },
-  ]);
+  assert.equal(writes.operations.length, 1);
+  const { _id, ...document } = writes.operations[0].insertOne.document;
+  assert.ok(_id, 'new products get their _id before the write');
+  assert.deepEqual(document, { name: 'Cera ámbar', price: 100, stock: 1, capacity: '500ml', category: 'Ceras', brand: 'Sonax' });
 });
 
 test('matches an existing product by name + capacity + brand ignoring case, accents and spaces', async () => {
