@@ -147,6 +147,7 @@ En desarrollo (`NODE_ENV=development`) los errores incluyen además `error.stack
 - `minorista` (por defecto al registrarse): ve y compra a precio minorista (`price`).
 - `mayorista`: compra a `precioMayorista` cuando el producto lo tiene.
 - `admin`: acceso a las rutas de administración.
+- `sucursal`: cuenta del local físico, atada a una sucursal. Solo entra al modo venta (`/api/pos/*`) y puede leer el catálogo público (con precio minorista); cualquier otra ruta autenticada (carrito, pedidos, perfil, admin) responde `403 STORE_ACCOUNT_RESTRICTED` ("Esta cuenta solo puede usar el modo venta"). La crea un admin como cualquier usuario, con `role: "sucursal"` y opcionalmente `sucursal` (por defecto la principal).
 
 ## Endpoints
 
@@ -171,10 +172,26 @@ Todas las rutas van bajo `/api`. "Auth" = requiere `Authorization: Bearer <acces
 | `PUT` | `/api/user/:id` | Auth | Editar `name` y `phone` del perfil propio (`phone: ""` lo borra). El email solo lo cambia un admin (`PATCH /api/users/:id`) |
 | `GET` | `/api/users` | Admin | Listado paginado con búsqueda, filtros (`role`, `status`), orden y KPIs |
 | `POST` | `/api/users` | Admin | Crear/invitar un usuario (envía mail) |
-| `PATCH` | `/api/users/:id` | Admin | Editar `name`, `email`, `role` o `isActive` |
+| `PATCH` | `/api/users/:id` | Admin | Editar `name`, `email`, `role`, `isActive` o `sucursal` (solo para cuentas `sucursal`; cambiarla cierra su sesión) |
 | `PUT` | `/api/users/:id/role` | Admin | Cambiar el rol |
 | `DELETE` | `/api/users/:id` | Admin | Eliminar un usuario sin pedidos |
 | `POST` | `/api/users/:id/password-reset` | Admin | Enviar link de recuperación de contraseña |
+
+### Vendedores y modo venta
+
+Los vendedores no son usuarios del sitio: no inician sesión. La cuenta del local (rol `sucursal`) elige quién atiende con su PIN y recibe un token de vendedor (12 h, `JWT_SELLER_EXPIRY`) que se manda en el header `X-Seller-Token`; cada venta registra a ese vendedor. Los problemas del vendedor responden `403`, nunca `401`, para que el front pida el PIN de nuevo sin cerrar la sesión del local.
+
+| Método | Ruta | Acceso | Descripción |
+|---|---|---|---|
+| `GET` | `/api/sucursales` | Admin | Listado de sucursales |
+| `GET` | `/api/vendedores` | Admin | Listado de vendedores (sin el PIN) |
+| `POST` | `/api/vendedores` | Admin | Crear vendedor: `{ nombre, pin, sucursales? }` (PIN de 4 a 6 números, como texto; sin sucursales, la principal) |
+| `PATCH` | `/api/vendedores/:id` | Admin | Editar `nombre`, `pin`, `sucursales` o `activo`. Un PIN nuevo también lo desbloquea. No se borran: se desactivan |
+| `GET` | `/api/pos/vendedores` | Sucursal | Vendedores activos de la sucursal de la cuenta |
+| `POST` | `/api/pos/vendedor-activo` | Sucursal | `{ vendedorId, pin }` → `{ token, vendedor }`. PIN incorrecto: `400 INVALID_PIN` ("PIN incorrecto. Te quedan N intento(s)"); al 5.º seguido se bloquea 15 minutos: `429 PIN_LOCKED` |
+| `GET` | `/api/pos/sesion` | Sucursal + vendedor | Sucursal y vendedor activos. Sin vendedor válido: `403 SELLER_REQUIRED` |
+
+"Sucursal" = cuenta con rol `sucursal` de una sucursal activa; otro rol recibe `403 STORE_ACCOUNT_REQUIRED` y una sucursal desactivada `403 STORE_INACTIVE`. Cada intento de PIN se descuenta antes de comparar, con una actualización atómica: aunque lleguen muchos intentos en paralelo, nunca se prueban más de 5 PIN por bloqueo.
 
 ### Productos
 
@@ -242,7 +259,7 @@ Body para crear un pedido (el dueño sale del token; nombre y precio salen de la
 
 `telefono` es opcional si el perfil ya tiene uno; se normaliza a formato internacional (`+549...`) y se guarda también en el perfil.
 
-Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la misma transacción que el pedido y el vaciado del carrito). Si algún producto no alcanza responde `409 OUT_OF_STOCK` con un mensaje que nombra cada producto y lo que queda (por ejemplo `No hay stock suficiente de: Cera (quedan 1), Shampoo (sin stock)`) y no se crea nada. Al pasar a `Cancelado` el pedido devuelve su stock; al reabrir un cancelado (`Pendiente` o `Completado`) lo vuelve a reservar, con el mismo `409` si ya no alcanza. Si dos operaciones tocan el mismo stock o el mismo pedido a la vez, la que pierde se reintenta sola (hasta 2 veces); si igual no puede responde `409 WRITE_CONFLICT` ("Hubo otra operación al mismo tiempo. Intentá de nuevo") sin guardar nada. Un cambio de estado que ve el pedido ya modificado responde `409 ORDER_CHANGED`.
+Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la misma transacción que el pedido y el vaciado del carrito). Si algún producto no alcanza responde `409 OUT_OF_STOCK` con un mensaje que nombra cada producto y lo que queda (por ejemplo `No hay stock suficiente de: Cera (quedan 1), Shampoo (sin stock)`) y no se crea nada. Al pasar a `Cancelado` el pedido devuelve su stock; al reabrir un cancelado (`Pendiente` o `Completado`) lo vuelve a reservar, con el mismo `409` si ya no alcanza. Si dos operaciones tocan el mismo stock o el mismo pedido a la vez, la que pierde se reintenta sola, con esperas crecientes, durante hasta 6 segundos; si igual no puede responde `409 WRITE_CONFLICT` ("Hubo otra operación al mismo tiempo. Intentá de nuevo") sin guardar nada. Un cambio de estado que ve el pedido ya modificado responde `409 ORDER_CHANGED`.
 
 ## Modelo de datos
 
@@ -251,7 +268,8 @@ Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la mi
 {
   "email": "string (único)",
   "password": "string (hash bcrypt)",
-  "role": "minorista | mayorista | admin",
+  "role": "minorista | mayorista | admin | sucursal",
+  "sucursal": "ObjectId (solo cuentas sucursal)",
   "name": "string",
   "phone": "string",
   "isActive": "boolean"
@@ -283,6 +301,11 @@ Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la mi
 ```
 
 Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escribe stock. Borrar un producto borra su `Inventario` pero conserva sus movimientos.
+
+### Vendedor
+```json
+{ "nombre": "Carlos", "pinHash": "string (hash bcrypt, nunca se devuelve)", "sucursales": ["ObjectId"], "activo": true, "intentosFallidos": 0, "bloqueadoHasta": "Date | null" }
+```
 
 ### Brand / Category
 ```json
@@ -327,7 +350,8 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
 - **Helmet**: headers de seguridad HTTP
 - **Rate limiting** (solo en rutas sensibles, por IP cada 15 min): login 10 intentos fallidos, refresh/logout 300, registro/recuperación/reset 30, envío de mails de recuperación 5, mails enviados por admins 30
 - **Input sanitization**: sanitización de queries en los find/update
-- **Password hashing**: bcryptjs con 12 salt rounds
+- **Password hashing**: bcryptjs con 12 salt rounds (también los PIN de vendedores)
+- **PIN de vendedores**: 5 intentos fallidos seguidos bloquean al vendedor 15 minutos; el admin lo desbloquea poniéndole un PIN nuevo
 - **JWT**: access token corto y refresh token rotativo (se guarda solo su hash)
 
 ## Deployment
