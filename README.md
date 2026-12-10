@@ -190,11 +190,13 @@ Los vendedores no son usuarios del sitio: no inician sesión. La cuenta del loca
 | `GET` | `/api/pos/vendedores` | Sucursal | Vendedores activos de la sucursal de la cuenta |
 | `POST` | `/api/pos/vendedor-activo` | Sucursal | `{ vendedorId, pin }` → `{ token, vendedor }`. PIN incorrecto: `400 INVALID_PIN` ("PIN incorrecto. Te quedan N intento(s)"); al 5.º seguido se bloquea 15 minutos: `429 PIN_LOCKED` |
 | `GET` | `/api/pos/sesion` | Sucursal + vendedor | Sucursal y vendedor activos. Sin vendedor válido: `403 SELLER_REQUIRED` |
-| `GET` | `/api/pos/productos` | Sucursal + vendedor | Catálogo completo para la pantalla de venta: `{ _id, name, price, capacity, stock }` con el stock de esa sucursal (la búsqueda se hace en el navegador) |
-| `POST` | `/api/pos/ventas` | Sucursal + vendedor | Registra una venta: `{ lineas: [{ productId, cantidad }], medioPago }` (`efectivo`, `transferencia`, `debito`, `credito`, `mercadopago`). Responde `201` con la venta |
+| `GET` | `/api/pos/productos` | Sucursal + vendedor | Catálogo completo para la pantalla de venta: `{ _id, name, price, precioMayorista, capacity, stock }` con el stock de esa sucursal (la búsqueda se hace en el navegador) |
+| `GET` | `/api/pos/clientes?q=` | Sucursal + vendedor | Busca clientes activos (minorista o mayorista) por nombre, email o teléfono (mínimo 2 caracteres, hasta 10). Devuelve `{ _id, name, phone, role }` |
+| `POST` | `/api/pos/clientes` | Sucursal + vendedor | Registra un cliente nuevo `{ name, phone, email }`: cuenta web minorista (el rol nunca se toma del pedido) con invitación por mail válida 7 días. Responde `201 { cliente, inviteSent }`. Email de un cliente existente: `409 CLIENT_EXISTS` con `error.details.cliente`; de otra cuenta: `409 EMAIL_IN_USE` |
+| `POST` | `/api/pos/ventas` | Sucursal + vendedor | Registra una venta: `{ lineas: [{ productId, cantidad }], medioPago, clienteId? }` (`efectivo`, `transferencia`, `debito`, `credito`, `mercadopago`). Responde `201` con la venta |
 | `GET` | `/api/pos/ventas/:id` | Sucursal + vendedor | Una venta de esa sucursal (para el ticket); de otra sucursal, `404 VENTA_NOT_FOUND` |
 
-Ventas: los precios los pone el servidor con el precio minorista del catálogo (nunca los manda el cliente; los clientes registrados llegan después) y quedan copiados en la venta junto con el nombre del producto y del vendedor. Las cantidades del mismo producto se suman en una línea. El stock se descuenta en la sucursal de la cuenta en la misma transacción que la venta (movimientos `venta`, motivo `Venta #N`); si algo no alcanza responde `409 OUT_OF_STOCK` como un pedido web y no se guarda nada. Una venta y un pedido web que compiten por la última unidad nunca la venden dos veces. `numeroVenta` sale de su propio contador fuera de la transacción, así que una venta rechazada puede dejar un número salteado.
+Ventas: los precios los pone el servidor con la misma regla que los pedidos web (minorista, o `precioMayorista` si el cliente es mayorista y el producto lo tiene; sin cliente es consumidor final) y nunca los manda el cliente. Quedan copiados en la venta junto con el nombre del producto, del vendedor y del cliente. Un cliente inexistente o dado de baja responde `400 CLIENT_NOT_FOUND`. Solo un admin puede pasar un cliente a mayorista. Las cantidades del mismo producto se suman en una línea. El stock se descuenta en la sucursal de la cuenta en la misma transacción que la venta (movimientos `venta`, motivo `Venta #N`); si algo no alcanza responde `409 OUT_OF_STOCK` como un pedido web y no se guarda nada. Una venta y un pedido web que compiten por la última unidad nunca la venden dos veces. `numeroVenta` sale de su propio contador fuera de la transacción, así que una venta rechazada puede dejar un número salteado.
 
 "Sucursal" = cuenta con rol `sucursal` de una sucursal activa; otro rol recibe `403 STORE_ACCOUNT_REQUIRED` y una sucursal desactivada `403 STORE_INACTIVE`. Cada intento de PIN se descuenta antes de comparar, con una actualización atómica: aunque lleguen muchos intentos en paralelo, nunca se prueban más de 5 PIN por bloqueo.
 
@@ -314,7 +316,7 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
 
 ### Venta
 ```json
-{ "numeroVenta": 1, "sucursal": "ObjectId", "vendedor": "ObjectId", "vendedorNombre": "Carlos", "cliente": "ObjectId | null", "lineas": [{ "producto": "ObjectId", "nombre": "Cera", "capacity": "500ml", "precioUnitario": 1500, "cantidad": 2, "subtotal": 3000 }], "total": 3000, "medioPago": "efectivo | transferencia | debito | credito | mercadopago" }
+{ "numeroVenta": 1, "sucursal": "ObjectId", "vendedor": "ObjectId", "vendedorNombre": "Carlos", "cliente": "ObjectId | null", "clienteNombre": "string | null", "lineas": [{ "producto": "ObjectId", "nombre": "Cera", "capacity": "500ml", "precioUnitario": 1500, "cantidad": 2, "subtotal": 3000 }], "total": 3000, "medioPago": "efectivo | transferencia | debito | credito | mercadopago" }
 ```
 
 ### Brand / Category

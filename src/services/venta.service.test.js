@@ -7,6 +7,7 @@ const Producto = require('../models/Product');
 const Inventario = require('../models/Inventario');
 const Counter = require('../models/Counter');
 const inventoryService = require('./inventory.service');
+const clienteService = require('./pos-cliente.service');
 const ventaService = require('./venta.service');
 
 const restorers = [];
@@ -142,6 +143,62 @@ test('a sale over the stock is refused with the stock error and saves nothing', 
   assert.deepEqual(session.events, ['start', 'abort', 'end']);
 });
 
+const MAYORISTA = { _id: '64b7f0c2a1b2c3d4e5f60b01', name: 'Taller Ana', role: 'mayorista' };
+const MINORISTA = { _id: '64b7f0c2a1b2c3d4e5f60b02', name: 'Caro', role: 'minorista' };
+
+test('a sale without client is for consumidor final at retail price', async () => {
+  const { calls } = setup();
+  stub(clienteService, 'findForSale', async () => assert.fail('no client to look up'));
+
+  await sell();
+
+  const [[doc]] = calls.created[0];
+  assert.equal(doc.cliente, null);
+  assert.equal(doc.clienteNombre, null);
+  assert.equal(doc.lineas[0].precioUnitario, 1500);
+});
+
+test('a sale to a mayorista client is priced at the wholesale price where the product has one', async () => {
+  const { calls } = setup();
+  const lookups = [];
+  stub(clienteService, 'findForSale', async (id) => {
+    lookups.push(id);
+    return MAYORISTA;
+  });
+
+  const venta = await sell({ clienteId: MAYORISTA._id });
+
+  assert.deepEqual(lookups, [MAYORISTA._id]);
+  assert.equal(venta.cliente, MAYORISTA._id);
+  assert.equal(venta.clienteNombre, 'Taller Ana');
+  // Cera has a wholesale price; Shampoo has none and keeps the retail one
+  assert.deepEqual(venta.lineas.map((l) => l.precioUnitario), [1000, 800]);
+  assert.equal(venta.total, 2000 + 1600);
+  assert.ok(calls.sell.length === 1);
+});
+
+test('a sale to a minorista client pays the retail price', async () => {
+  setup();
+  stub(clienteService, 'findForSale', async () => MINORISTA);
+
+  const venta = await sell({ clienteId: MINORISTA._id });
+
+  assert.deepEqual(venta.lineas.map((l) => l.precioUnitario), [1500, 800]);
+  assert.equal(venta.clienteNombre, 'Caro');
+});
+
+test('a sale to an unknown client is refused before taking a number or stock', async () => {
+  const { calls } = setup();
+  const error = Object.assign(new Error('El cliente no existe o está dado de baja'), { statusCode: 400, code: 'CLIENT_NOT_FOUND' });
+  stub(clienteService, 'findForSale', async () => {
+    throw error;
+  });
+
+  await assert.rejects(sell({ clienteId: MINORISTA._id }), { code: 'CLIENT_NOT_FOUND' });
+  assert.equal(calls.counter, 0);
+  assert.equal(calls.sell.length, 0);
+});
+
 test('findForStore only returns a sale of the same store', async () => {
   const filters = [];
   stub(Venta, 'findOne', (filter) => {
@@ -167,9 +224,9 @@ test('listCatalog returns every product with the stock of the store (0 without a
 
   const catalog = await ventaService.listCatalog(STORE._id);
 
+  // precioMayorista lets the screen preview what a mayorista client pays
   assert.deepEqual(catalog, [
-    { _id: CERA._id, name: 'Cera', price: 1500, capacity: '500ml', stock: 4 },
-    { _id: SHAMPOO._id, name: 'Shampoo', price: 800, capacity: '1L', stock: 0 },
+    { _id: CERA._id, name: 'Cera', price: 1500, precioMayorista: 1000, capacity: '500ml', stock: 4 },
+    { _id: SHAMPOO._id, name: 'Shampoo', price: 800, precioMayorista: undefined, capacity: '1L', stock: 0 },
   ]);
-  assert.ok(catalog.every((p) => p.precioMayorista === undefined));
 });

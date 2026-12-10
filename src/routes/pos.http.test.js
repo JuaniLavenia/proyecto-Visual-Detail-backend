@@ -410,3 +410,97 @@ test('GET /api/pos/ventas/:id returns a sale of the account store', async () => 
   assert.equal(find.calls[0][0], VENDEDOR_ID);
   assert.equal(String(find.calls[0][1]), SUCURSAL_ID);
 });
+
+// ---------- clients (U5) ----------
+
+const clienteService = require('../services/pos-cliente.service');
+const CLIENT_BODY = { name: 'Caro', phone: '11 4567-8901', email: 'caro@mail.com' };
+
+for (const route of [
+  { method: 'get', path: '/api/pos/clientes?q=ana' },
+  { method: 'post', path: '/api/pos/clientes', body: CLIENT_BODY },
+]) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+
+  test(`${label} refuses a customer with 403 STORE_ACCOUNT_REQUIRED`, async () => {
+    const res = await send(route.method, route.path, { token: accessTokenFor(USER_ID), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
+  });
+
+  test(`${label} needs an active seller (403 SELLER_REQUIRED)`, async () => {
+    const res = await send(route.method, route.path, { token: storeToken(), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+  });
+}
+
+test('GET /api/pos/clientes searches clients by the q text', async () => {
+  stubActiveSeller();
+  const found = [{ _id: 'c1', name: 'Ana', phone: '+5491145678901', role: 'mayorista' }];
+  const search = stub(clienteService, 'search', spy(found));
+
+  const res = await send('get', '/api/pos/clientes?q=ana', asSeller());
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, found);
+  assert.deepEqual(search.calls[0], ['ana']);
+});
+
+test('POST /api/pos/clientes validates name, phone and email', async () => {
+  stubActiveSeller();
+  const create = stub(clienteService, 'create', spy({}));
+
+  for (const body of [
+    { ...CLIENT_BODY, name: '' },
+    { ...CLIENT_BODY, name: 'x'.repeat(81) },
+    { ...CLIENT_BODY, phone: undefined },
+    { ...CLIENT_BODY, phone: 'abc' },
+    { ...CLIENT_BODY, email: 'no-es-mail' },
+    { ...CLIENT_BODY, email: undefined },
+  ]) {
+    const res = await send('post', '/api/pos/clientes', { ...asSeller(), body });
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.equal(create.calls.length, 0);
+});
+
+test('POST /api/pos/clientes creates the client with a normalized phone and never forwards a role', async () => {
+  stubActiveSeller();
+  const result = { cliente: { _id: 'c1', name: 'Caro', phone: '+5491145678901', role: 'minorista' }, inviteSent: true };
+  const create = stub(clienteService, 'create', spy(result));
+
+  const res = await send('post', '/api/pos/clientes', { ...asSeller(), body: { ...CLIENT_BODY, role: 'mayorista' } });
+
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.body.data, result);
+  assert.deepEqual(create.calls[0][0], { name: 'Caro', phone: '+5491145678901', email: 'caro@mail.com' });
+});
+
+test('POST /api/pos/clientes answers an existing client as 409 CLIENT_EXISTS with its data', async () => {
+  stubActiveSeller();
+  const { AppError } = require('../middleware/error.middleware');
+  const cliente = { _id: 'c1', name: 'Ana', phone: '+5491145678901', role: 'mayorista' };
+  stub(clienteService, 'create', async () => {
+    throw new AppError('Ese email ya es de un cliente registrado', 409, 'CLIENT_EXISTS', { cliente });
+  });
+
+  const res = await send('post', '/api/pos/clientes', { ...asSeller(), body: CLIENT_BODY });
+
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'CLIENT_EXISTS');
+  assert.deepEqual(res.body.error.details, { cliente });
+});
+
+test('POST /api/pos/ventas forwards an optional clienteId and refuses an invalid one', async () => {
+  stubActiveSeller();
+  const create = stub(ventaService, 'create', spy({ _id: 'v1' }));
+  const body = { lineas: [{ productId: VENDEDOR_ID, cantidad: 1 }], medioPago: 'efectivo' };
+
+  const bad = await send('post', '/api/pos/ventas', { ...asSeller(), body: { ...body, clienteId: 'x' } });
+  assert.equal(bad.status, 400);
+
+  const res = await send('post', '/api/pos/ventas', { ...asSeller(), body: { ...body, clienteId: USER_ID } });
+  assert.equal(res.status, 201);
+  assert.equal(create.calls[0][0].clienteId, USER_ID);
+});
