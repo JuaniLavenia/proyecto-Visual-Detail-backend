@@ -17,7 +17,24 @@ const ACCESS_TOKEN_TYPE = 'access';
  * Middleware to verify the user is authenticated
  * Attaches req.user (full user document) and req.userId to the request
  */
-const authenticate = async (req, res, next) => {
+const STORE_ROLE = 'sucursal';
+
+const storeAccountRestricted = () =>
+  new AppError('Esta cuenta solo puede usar el modo venta', 403, 'STORE_ACCOUNT_RESTRICTED');
+
+/**
+ * Verifies the access token and attaches the user. Store accounts are
+ * refused here, deny-by-default: they only reach routes that opt in with
+ * `authenticateStore` (sales mode) or `optionalAuth` (public reads).
+ */
+const authenticate = (req, res, next) =>
+  resolveUser(req, (err) => {
+    if (err) return next(err);
+    if (req.user.role === STORE_ROLE) return next(storeAccountRestricted());
+    return next();
+  });
+
+const resolveUser = async (req, next) => {
   try {
     // Get token from header
     const authHeader = req.headers.authorization;
@@ -79,10 +96,14 @@ const optionalAuth = (req, res, next) => {
   if (!req.headers.authorization) {
     return next();
   }
-  return authenticate(req, res, next);
+  // Store accounts may read public data (the catalog for the sales mode);
+  // they see what an anonymous visitor sees, never wholesale prices
+  return resolveUser(req, next);
 };
 
 module.exports = {
+  STORE_ROLE,
   authenticate,
-  optionalAuth
+  optionalAuth,
+  resolveUser,
 };

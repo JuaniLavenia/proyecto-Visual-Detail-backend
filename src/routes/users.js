@@ -21,6 +21,7 @@ const {
   updateUserValidation,
   userIdParamValidation,
   updateProfileValidation,
+  ROLE_VALUES,
 } = require("../validators/user.validators");
 
 // ========== RUTAS AUTENTICADAS ==========
@@ -74,8 +75,8 @@ router.put(
   [
     ...userIdParamValidation,
     body("role")
-      .isIn(["minorista", "mayorista", "admin"])
-      .withMessage("Role inválido. Debe ser: minorista, mayorista o admin"),
+      .isIn(ROLE_VALUES)
+      .withMessage(`Role inválido. Debe ser: ${ROLE_VALUES.join(", ")}`),
   ],
   requestValidation,
   updateUserRole

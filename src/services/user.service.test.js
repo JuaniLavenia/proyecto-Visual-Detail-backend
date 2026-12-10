@@ -229,6 +229,7 @@ test('getCounts computes KPIs over all users, counting legacy users as active', 
   countsByFilter[JSON.stringify({ role: 'admin' })] = 2;
   countsByFilter[JSON.stringify({ role: 'mayorista' })] = 3;
   countsByFilter[JSON.stringify({ role: 'minorista' })] = 5;
+  countsByFilter[JSON.stringify({ role: 'sucursal' })] = 0;
   countsByFilter[JSON.stringify({ isActive: false })] = 4;
 
   const counts = await userService.getCounts();
@@ -238,6 +239,7 @@ test('getCounts computes KPIs over all users, counting legacy users as active', 
     admins: 2,
     mayoristas: 3,
     minoristas: 5,
+    sucursales: 0,
     active: 6,
     inactive: 4,
   });
@@ -682,4 +684,100 @@ test('changes that cannot remove an admin do not open a transaction', async () =
   await userService.deleteByAdmin(TARGET_ID, ACTOR_ID);
 
   assert.equal(received.sessions.length, 0);
+});
+
+// ---------- store accounts (role "sucursal") ----------
+
+const Sucursal = require('../models/Sucursal');
+const MAIN_STORE_ID = '64b7f0c2a1b2c3d4e5f60801';
+const OTHER_STORE_ID = '64b7f0c2a1b2c3d4e5f60802';
+
+const stubStores = (...ids) => {
+  const restore = { findOne: Sucursal.findOne, exists: Sucursal.exists };
+  Sucursal.findOne = () => ({ lean: async () => ({ _id: MAIN_STORE_ID, principal: true }) });
+  Sucursal.exists = async (filter) => (ids.includes(String(filter._id)) ? { _id: filter._id } : null);
+  return () => Object.assign(Sucursal, restore);
+};
+
+test('createByAdmin binds a store account to the main store when none is given', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID));
+  stubSave();
+
+  const user = await userService.createByAdmin({ email: 'local@mail.com', role: 'sucursal' });
+
+  assert.equal(user.role, 'sucursal');
+  assert.equal(String(user.sucursal), MAIN_STORE_ID);
+});
+
+test('createByAdmin binds a store account to the given store, and refuses an unknown one', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID, OTHER_STORE_ID));
+  const saved = stubSave();
+
+  const user = await userService.createByAdmin({ email: 'local2@mail.com', role: 'sucursal', sucursal: OTHER_STORE_ID });
+  assert.equal(String(user.sucursal), OTHER_STORE_ID);
+
+  await assert.rejects(
+    userService.createByAdmin({ email: 'local3@mail.com', role: 'sucursal', sucursal: '64b7f0c2a1b2c3d4e5f60899' }),
+    { statusCode: 400, code: 'SUCURSAL_NOT_FOUND' }
+  );
+  assert.equal(saved.length, 1);
+});
+
+test('createByAdmin ignores a store for any other role', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID));
+  stubSave();
+
+  const user = await userService.createByAdmin({ email: 'ana@mail.com', role: 'minorista', sucursal: MAIN_STORE_ID });
+
+  assert.equal(user.sucursal, undefined);
+});
+
+test('updateByAdmin turning a user into a store account binds the main store and ends the session', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID));
+  const doc = addDoc();
+
+  await userService.updateByAdmin(TARGET_ID, ACTOR_ID, { role: 'sucursal' });
+
+  assert.equal(doc.role, 'sucursal');
+  assert.equal(String(doc.sucursal), MAIN_STORE_ID);
+  assert.equal(doc.refreshToken, null);
+});
+
+test('updateByAdmin moving a store account to another store ends its session', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID, OTHER_STORE_ID));
+  const doc = addDoc({ role: 'sucursal', sucursal: MAIN_STORE_ID });
+
+  await userService.updateByAdmin(TARGET_ID, ACTOR_ID, { sucursal: OTHER_STORE_ID });
+
+  assert.equal(String(doc.sucursal), OTHER_STORE_ID);
+  assert.equal(doc.refreshToken, null);
+});
+
+test('updateByAdmin turning a store account into a customer unbinds the store', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID));
+  const doc = addDoc({ role: 'sucursal', sucursal: MAIN_STORE_ID });
+
+  await userService.updateByAdmin(TARGET_ID, ACTOR_ID, { role: 'minorista' });
+
+  assert.equal(doc.role, 'minorista');
+  assert.equal(doc.sucursal, undefined);
+});
+
+test('updateByAdmin refuses a store for an account that is not a store account', async (t) => {
+  t.after(stubStores(MAIN_STORE_ID));
+  const doc = addDoc();
+
+  await assert.rejects(userService.updateByAdmin(TARGET_ID, ACTOR_ID, { sucursal: MAIN_STORE_ID }), {
+    statusCode: 400,
+    code: 'SUCURSAL_ONLY_FOR_STORE_ACCOUNTS',
+  });
+  assert.equal(doc.saveCount, 0);
+});
+
+test('getCounts also counts store accounts', async () => {
+  countsByFilter[JSON.stringify({ role: 'sucursal' })] = 1;
+
+  const counts = await userService.getCounts();
+
+  assert.equal(counts.sucursales, 1);
 });

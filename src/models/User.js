@@ -19,10 +19,24 @@ const userSchema = new Schema({
     type: String,
     default: null,
   },
+  // "sucursal" is a store account: it only reaches the sales mode
+  // (see middleware/auth.middleware.js)
   role: {
     type: String,
-    enum: ["minorista", "mayorista", "admin"],
+    enum: ["minorista", "mayorista", "admin", "sucursal"],
     default: "minorista",
+  },
+  // The store a "sucursal" account sells for; unset for every other role
+  sucursal: {
+    type: Schema.Types.ObjectId,
+    ref: "Sucursal",
+    default: undefined,
+    required: [
+      function () {
+        return this.role === "sucursal";
+      },
+      "Una cuenta de sucursal tiene que tener una sucursal",
+    ],
   },
   name: {
     type: String,

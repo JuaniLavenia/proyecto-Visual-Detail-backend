@@ -361,3 +361,25 @@ test('GET /users rejects an authenticated non-admin with 403 ADMIN_REQUIRED', as
   assert.equal(err?.statusCode, 403);
   assert.equal(err?.code, 'ADMIN_REQUIRED');
 });
+
+test('createUser passes the store of a store account to the service', async () => {
+  let receivedData;
+  userService.createByAdmin = async (data) => {
+    receivedData = data;
+    return fakeCreatedUser(data);
+  };
+  passwordResetService.sendInviteMail = async () => {};
+
+  const result = await call(createUser, {
+    userId: ADMIN_ID,
+    body: { email: 'local@mail.com', role: 'sucursal', sucursal: '64b7f0c2a1b2c3d4e5f60801' },
+  });
+
+  assert.equal(result.err, undefined);
+  assert.deepEqual(receivedData, {
+    email: 'local@mail.com',
+    name: undefined,
+    role: 'sucursal',
+    sucursal: '64b7f0c2a1b2c3d4e5f60801',
+  });
+});

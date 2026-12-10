@@ -85,8 +85,13 @@ const updateUser = asyncHandler(async (req, res, next) => {
 
 // Admin only. Body already validated and normalized.
 const createUser = asyncHandler(async (req, res, next) => {
-  const { email, name, role } = req.body;
-  const user = await userService.createByAdmin({ email, name, role });
+  const { email, name, role, sucursal } = req.body;
+  const user = await userService.createByAdmin({
+    email,
+    name,
+    role,
+    ...(sucursal !== undefined && { sucursal }),
+  });
 
   // The user stays created if the mail fails: the admin can resend it with
   // the password-reset action.
