@@ -20,15 +20,21 @@ const MAIN_STORE_NAME = 'Local principal';
 const isValidQuantity = (cantidad) => Number.isInteger(cantidad) && cantidad >= 0;
 
 /**
- * The main store, created on first use. The unique partial index on
- * `principal` makes a concurrent creation fail instead of making two.
+ * The main store, created on first use. It is READ first: inside a
+ * transaction even a no-op upsert counts as a write on the shared store
+ * document, which made every concurrent order conflict with every other,
+ * whatever the product. The unique partial index on `principal` makes a
+ * concurrent first creation fail instead of making two.
  */
-const getMainStore = (session) =>
-  Sucursal.findOneAndUpdate(
+const getMainStore = async (session) => {
+  const store = await Sucursal.findOne({ principal: true }, null, { session }).lean();
+  if (store) return store;
+  return Sucursal.findOneAndUpdate(
     { principal: true },
     { $setOnInsert: { nombre: MAIN_STORE_NAME, principal: true, activa: true } },
     { upsert: true, new: true, session }
   ).lean();
+};
 
 /**
  * Sets the stock of products at the main store to absolute quantities,
@@ -112,6 +118,26 @@ const recordMoves = async (movements, session) => {
 const describeShortage = ({ nombre, disponible }) =>
   `${nombre} (${disponible > 0 ? `quedan ${disponible}` : 'sin stock'})`;
 
+// Stock rows of `lines` at a store; without `session` it reads the latest
+// committed values, outside any transaction snapshot
+const availableByProduct = async (storeId, lines, session) => {
+  const rows = await Inventario.find(
+    { sucursal: storeId, producto: { $in: lines.map(({ productId }) => productId) } },
+    { producto: 1, cantidad: 1 },
+    session ? { session } : {}
+  ).lean();
+  return new Map(rows.map((row) => [String(row.producto), row.cantidad]));
+};
+
+const outOfStock = (short, available) =>
+  new AppError(
+    `No hay stock suficiente de: ${short
+      .map(({ productId, nombre }) => describeShortage({ nombre, disponible: available.get(String(productId)) ?? 0 }))
+      .join(', ')}`,
+    409,
+    'OUT_OF_STOCK'
+  );
+
 /**
  * Takes stock for an order at the main store. Each line is decremented only
  * while enough stock remains (one conditional update, safe under concurrent
@@ -126,6 +152,14 @@ const describeShortage = ({ nombre, disponible }) =>
 const reserveMainStock = async (lines, { session, motivo }) => {
   if (lines.length === 0) return [];
   const store = await getMainStore(session);
+
+  // Fail fast on the latest committed stock: a transaction retried after a
+  // write conflict sees what the others already took and answers
+  // OUT_OF_STOCK instead of colliding again. The conditional updates below
+  // remain the guarantee against overselling.
+  const latest = await availableByProduct(store._id, lines);
+  const shortNow = lines.filter(({ productId, cantidad }) => (latest.get(String(productId)) ?? 0) < cantidad);
+  if (shortNow.length > 0) throw outOfStock(shortNow, latest);
 
   const movements = [];
   const short = [];
@@ -142,17 +176,9 @@ const reserveMainStock = async (lines, { session, motivo }) => {
     }
   }
 
+  // Another order took the stock between the check above and the update
   if (short.length > 0) {
-    const rows = await Inventario.find(
-      { sucursal: store._id, producto: { $in: short.map(({ productId }) => productId) } },
-      { producto: 1, cantidad: 1 },
-      { session }
-    ).lean();
-    const available = new Map(rows.map((row) => [String(row.producto), row.cantidad]));
-    const detail = short
-      .map(({ productId, nombre }) => describeShortage({ nombre, disponible: available.get(String(productId)) ?? 0 }))
-      .join(', ');
-    throw new AppError(`No hay stock suficiente de: ${detail}`, 409, 'OUT_OF_STOCK');
+    throw outOfStock(short, await availableByProduct(store._id, short, session));
   }
 
   await recordMoves(movements, session);

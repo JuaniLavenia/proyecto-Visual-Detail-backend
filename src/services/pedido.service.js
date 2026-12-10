@@ -18,8 +18,16 @@ const inventoryService = require('./inventory.service');
 
 const ESTADOS = ['Pendiente', 'Completado', 'Cancelado'];
 
-// Extra attempts for a transaction that lost a write conflict
-const TRANSACTION_RETRIES = 2;
+// Retry policy for order transactions that lose a write conflict. Concurrent
+// orders for one product are served one at a time (each takes over a second
+// on Atlas), so the losers retry within a time budget that stays below the
+// 10 s Netlify Functions timeout.
+const ORDER_TRANSACTION_RETRY = Object.freeze({
+  retries: 30,
+  backoffMs: 50,
+  maxBackoffMs: 200,
+  maxRetryMs: 6000,
+});
 
 const orderLabel = (pedido) => `Pedido #${pedido.numeroPedido}`;
 
@@ -158,7 +166,7 @@ class PedidoService {
         const pedido = await new Pedido(sanitizedData).save({ session });
         await afterSave(pedido, session);
         return pedido;
-      }, { retries: TRANSACTION_RETRIES });
+      }, ORDER_TRANSACTION_RETRY);
     };
     try {
       return await save();
@@ -270,7 +278,7 @@ class PedidoService {
       return updated;
       // Everything is read again per attempt: a write conflict re-evaluates
       // the transition against the winner's result
-    }, { retries: TRANSACTION_RETRIES });
+    }, ORDER_TRANSACTION_RETRY);
   }
 
   /**

@@ -18,7 +18,7 @@ const inventoryService = require('../services/inventory.service');
 const pedidoService = require('../services/pedido.service');
 const productService = require('../services/product.service');
 const { ensureOrderCounter } = require('../services/order-counter');
-const { withTransaction } = require('../utils/with-transaction');
+const { withTransaction, isTransientTransactionError } = require('../utils/with-transaction');
 
 const MODELS = [Producto, Category, Pedido, CartItem, Counter, Sucursal, Inventario, MovimientoStock];
 const PHONE = '+5491145678901';
@@ -64,8 +64,12 @@ const stockState = async (productId) => {
 const order = (user, producto, cantidad) =>
   pedidoService.createForUser(user, { productos: [{ productId: producto._id, cantidad }] });
 
+// The code the client would get: the error middleware answers a transient
+// transaction error (raw driver code 112) with 409 WRITE_CONFLICT
+const clientCode = (err) => (isTransientTransactionError(err) ? 'WRITE_CONFLICT' : err?.code ?? err?.message);
+
 const rejectionCodes = (results) =>
-  results.filter((r) => r.status === 'rejected').map((r) => r.reason?.code ?? r.reason?.message);
+  results.filter((r) => r.status === 'rejected').map((r) => clientCode(r.reason));
 
 const assertOnlyExpectedRejections = (results) => {
   for (const code of rejectionCodes(results)) {
@@ -153,15 +157,17 @@ test('a burst of concurrent orders never oversells and keeps stock, mirror and l
 
   const results = await Promise.allSettled(Array.from({ length: 6 }, () => order(buyer(), producto, 1)));
 
+  console.log(`  burst: ${results.filter((r) => r.status === 'fulfilled').length} sold, rejections ${JSON.stringify(rejectionCodes(results))}`);
   assertOnlyExpectedRejections(results);
   const won = results.filter((r) => r.status === 'fulfilled').length;
-  assert.ok(won <= 3, `sold ${won} units with 3 in stock`);
+  // Never oversold, and no sale lost to a write conflict while stock remained
+  assert.equal(won, 3, `sold ${won} units with 3 in stock`);
+  assert.deepEqual(rejectionCodes(results), ['OUT_OF_STOCK', 'OUT_OF_STOCK', 'OUT_OF_STOCK']);
   const state = await stockState(producto._id);
   assert.equal(state.cantidad, 3 - won);
   assert.equal(state.mirror, state.cantidad);
   assert.equal(state.movements.length, won);
   assert.equal(await Pedido.countDocuments({ stockReservado: true }), won);
-  console.log(`  burst: ${won} sold, rejections ${JSON.stringify(rejectionCodes(results))}`);
 });
 
 test('owner cancel racing an admin complete: stock always matches the final status', async () => {
@@ -260,4 +266,19 @@ test('product create, stock edit and delete keep stock, mirror and ledger togeth
   await productService.delete(producto._id);
   assert.equal(await Inventario.countDocuments({ producto: producto._id }), 0);
   assert.equal(await MovimientoStock.countDocuments({ producto: producto._id }), 2, 'the ledger stays');
+});
+
+test('concurrent orders for different products do not conflict with each other', async () => {
+  const productos = await Promise.all(Array.from({ length: 6 }, () => productWithStock(2)));
+  // Warm-up, so the shared main store exists and every order only reads it
+  await order(buyer(), productos[0], 1);
+
+  const results = await Promise.allSettled(productos.map((producto) => order(buyer(), producto, 1)));
+
+  assert.deepEqual(rejectionCodes(results), []);
+  for (const [i, producto] of productos.entries()) {
+    const state = await stockState(producto._id);
+    assert.equal(state.cantidad, i === 0 ? 0 : 1);
+    assert.equal(state.mirror, state.cantidad);
+  }
 });

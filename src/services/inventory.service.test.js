@@ -29,8 +29,14 @@ const SESSION = { id: 'session' };
 const MAIN = { _id: 'main', nombre: 'Local principal', principal: true };
 
 // Stubs every model call and records it with its session
-const setup = (stored = []) => {
+const setup = (stored = [], { mainStore = MAIN } = {}) => {
   const calls = [];
+  stub(Sucursal, 'findOne', (filter, projection, options) => ({
+    lean: async () => {
+      calls.push(['Sucursal.findOne', filter, options.session]);
+      return mainStore;
+    },
+  }));
   stub(Sucursal, 'findOneAndUpdate', (filter, update, options) => ({
     lean: async () => {
       calls.push(['Sucursal.findOneAndUpdate', filter, update, options]);
@@ -58,13 +64,23 @@ const setup = (stored = []) => {
   return calls;
 };
 
-test('getMainStore creates "Local principal" only when no main store exists', async () => {
+test('getMainStore only reads an existing main store, so concurrent orders never conflict on it', async () => {
   const calls = setup();
 
   const store = await inventoryService.getMainStore(SESSION);
 
   assert.equal(store, MAIN);
+  assert.deepEqual(calls, [['Sucursal.findOne', { principal: true }, SESSION]]);
+});
+
+test('getMainStore creates "Local principal" only when no main store exists', async () => {
+  const calls = setup([], { mainStore: null });
+
+  const store = await inventoryService.getMainStore(SESSION);
+
+  assert.equal(store, MAIN);
   assert.deepEqual(calls, [
+    ['Sucursal.findOne', { principal: true }, SESSION],
     [
       'Sucursal.findOneAndUpdate',
       { principal: true },
@@ -180,6 +196,7 @@ test('removeAllProducts deletes every stock row', async () => {
 // Stubs the conditional decrements/increments: `stock` maps product -> quantity
 const setupMoves = (stock) => {
   const calls = [];
+  stub(Sucursal, 'findOne', () => ({ lean: async () => MAIN }));
   stub(Sucursal, 'findOneAndUpdate', () => ({ lean: async () => MAIN }));
   stub(Inventario, 'findOneAndUpdate', (filter, update, options) => ({
     lean: async () => {
@@ -301,4 +318,47 @@ test('reserve and release with no lines write nothing', async () => {
   assert.deepEqual(await reserveMainStock([], { session: SESSION, motivo: 'x' }), []);
   assert.deepEqual(await releaseMainStock([], { session: SESSION, motivo: 'x' }), []);
   assert.deepEqual(calls, []);
+});
+
+test('reserveMainStock fails fast on the latest committed stock, before trying to write', async () => {
+  const calls = setupMoves({ p1: 1, p2: 1 });
+  const reads = [];
+  stub(Inventario, 'find', (filter, projection, options) => ({
+    lean: async () => {
+      reads.push(options);
+      return [{ producto: 'p1', cantidad: 1 }, { producto: 'p2', cantidad: 1 }];
+    },
+  }));
+
+  await assert.rejects(reserveMainStock(LINES, { session: SESSION, motivo: 'Pedido #7' }), {
+    statusCode: 409,
+    code: 'OUT_OF_STOCK',
+    message: 'No hay stock suficiente de: Cera (quedan 1)',
+  });
+  // Read outside the transaction (no session): the latest committed value,
+  // so a retried order sees the stock others already took instead of colliding again
+  assert.deepEqual(reads[0], {});
+  assert.deepEqual(calls, []);
+});
+
+test('reserveMainStock still refuses when another order takes the stock after the quick check', async () => {
+  // The quick check (no session) sees enough; by the conditional update it is gone
+  const stock = { p1: 0, p2: 1 };
+  const calls = setupMoves(stock);
+  const reads = [];
+  stub(Inventario, 'find', (filter, projection, options) => ({
+    lean: async () => {
+      reads.push(options);
+      return options.session
+        ? [{ producto: 'p1', cantidad: 0 }]
+        : [{ producto: 'p1', cantidad: 5 }, { producto: 'p2', cantidad: 1 }];
+    },
+  }));
+
+  await assert.rejects(reserveMainStock(LINES, { session: SESSION, motivo: 'Pedido #7' }), {
+    code: 'OUT_OF_STOCK',
+    message: 'No hay stock suficiente de: Cera (sin stock)',
+  });
+  assert.deepEqual(reads, [{}, { session: SESSION }]);
+  assert.ok(!calls.some(([name]) => name === 'MovimientoStock.insertMany'));
 });
