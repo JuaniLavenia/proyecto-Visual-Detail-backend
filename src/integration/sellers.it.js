@@ -85,3 +85,18 @@ test('a store account is bound to the main store, and unbound when it becomes a 
   // The model itself refuses a store account without a store
   await assert.rejects(User.create({ email: 'x@mail.com', password: 'secret123', role: 'sucursal' }), /sucursal/);
 });
+
+test('a seller stored without the attempts counter can still enter its PIN', async () => {
+  const bcrypt = require('bcryptjs');
+  // Inserted outside Mongoose, so no defaults (no intentosFallidos, no bloqueadoHasta)
+  const { insertedId } = await Vendedor.collection.insertOne({
+    nombre: 'Legado',
+    pinHash: await bcrypt.hash('1234', 4),
+    sucursales: [store._id],
+    activo: true,
+  });
+
+  const session = await vendedorService.selectSeller({ sucursalId: store._id, userId: 'u1', vendedorId: insertedId, pin: '1234' });
+
+  assert.equal(session.vendedor.nombre, 'Legado');
+});

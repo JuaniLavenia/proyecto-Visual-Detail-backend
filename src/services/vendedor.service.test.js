@@ -42,7 +42,7 @@ const fakeSeller = (state = {}) => {
   stub(Vendedor, 'findOneAndUpdate', (filter, update) => {
     calls.push(['reserve', filter, update]);
     const notLocked = !seller.bloqueadoHasta || seller.bloqueadoHasta.getTime() <= filter.$or[1].bloqueadoHasta.$lte.getTime();
-    if (filter._id !== seller._id || !notLocked || seller.intentosFallidos >= filter.intentosFallidos.$lt) {
+    if (filter._id !== seller._id || !notLocked || seller.intentosFallidos >= filter.intentosFallidos.$not.$gte) {
       return lean(null);
     }
     seller.intentosFallidos += update.$inc.intentosFallidos;
@@ -87,7 +87,7 @@ test('the reservation only matches an active seller of this store', async () => 
   assert.equal(filter._id, SELLER);
   assert.equal(filter.sucursales, STORE);
   assert.equal(filter.activo, true);
-  assert.deepEqual(filter.intentosFallidos, { $lt: MAX_PIN_ATTEMPTS });
+  assert.deepEqual(filter.intentosFallidos, { $not: { $gte: MAX_PIN_ATTEMPTS } });
 });
 
 test('a wrong PIN answers 400 INVALID_PIN with the attempts left', async () => {

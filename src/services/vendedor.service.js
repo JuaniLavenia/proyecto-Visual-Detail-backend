@@ -109,7 +109,8 @@ const vendedorService = {
     const vendedor = await Vendedor.findOneAndUpdate(
       {
         ...scope,
-        intentosFallidos: { $lt: MAX_PIN_ATTEMPTS },
+        // $not also matches a document without the counter (stored without defaults)
+        intentosFallidos: { $not: { $gte: MAX_PIN_ATTEMPTS } },
         $or: [{ bloqueadoHasta: null }, { bloqueadoHasta: { $lte: new Date(now) } }],
       },
       { $inc: { intentosFallidos: 1 } },
