@@ -69,7 +69,7 @@ $env:MONGODB_TEST_URI="mongodb+srv://usuario:pass@cluster/visual-it?retryWrites=
 pnpm test:integration
 ```
 
-Usá una base descartable propia (por ejemplo `visual-it`), nunca la de QA ni la de producción.
+También podés dejar `MONGODB_TEST_URI` en el `.env` (el valor de la terminal tiene prioridad). Usá una base descartable propia (por ejemplo `visual-it`), nunca la de QA ni la de producción.
 
 ## Configuración
 

@@ -10,8 +10,12 @@
  *
  *   $env:MONGODB_TEST_URI="mongodb+srv://user:pass@host/visual-it?retryWrites=true&w=majority"
  *   pnpm test:integration
+ *
+ * MONGODB_TEST_URI may also live in .env; a value set in the shell wins.
  */
 
+// Only MONGODB_TEST_URI is ever read from it; dotenv never overrides a variable already set
+require('dotenv').config();
 process.env.NODE_ENV = 'test';
 
 const mongoose = require('mongoose');
