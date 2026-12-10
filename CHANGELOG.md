@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.9.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.8.0...v1.9.0) (2026-12-10)
+
+
+### Features
+
+* **pos:** registrar ventas del local y descontar su stock ([#44](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/44)) ([2768b61](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/2768b61e306485e50fb90d17477ca90e3dec01ac))
+
 ## [1.8.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.7.0...v1.8.0) (2026-12-10)
 
 
