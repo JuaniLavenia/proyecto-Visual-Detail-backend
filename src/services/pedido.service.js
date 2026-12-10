@@ -7,15 +7,24 @@ const Pedido = require('../models/Order');
 const User = require('../models/User');
 const Producto = require('../models/Product');
 const CartItem = require('../models/Cart');
-const { sanitizeFindQuery, sanitizeUpdateQuery } = require('../utils/query-sanitizer');
+const { sanitizeFindQuery } = require('../utils/query-sanitizer');
 const { AppError } = require('../middleware/error.middleware');
 const { escapeRegex } = require('./product-query');
 const { buildUserFilter } = require('./user.service');
 const { normalizePhone, MAX_PRODUCT_QUANTITY } = require('../validators/pedido.validators');
 const { ensureOrderCounter } = require('./order-counter');
 const { withTransaction } = require('../utils/with-transaction');
+const inventoryService = require('./inventory.service');
 
 const ESTADOS = ['Pendiente', 'Completado', 'Cancelado'];
+
+const orderLabel = (pedido) => `Pedido #${pedido.numeroPedido}`;
+
+// The stock an order holds; legacy lines without a product reference hold none
+const stockLines = (pedido) =>
+  pedido.productos
+    .filter((line) => line.producto)
+    .map((line) => ({ productId: line.producto, nombre: line.nombre, cantidad: line.cantidad }));
 
 const isOrderNumberTaken = (err) => err?.code === 11000 && Boolean(err.keyPattern?.numeroPedido);
 const PHONE_LIKE = /^\+?\d+$/;
@@ -184,37 +193,77 @@ class PedidoService {
       await User.updateOne({ _id: user._id }, { $set: { phone } });
     }
 
-    // The ordered products leave the cart together with the order creation
+    // The order reserves its stock and the ordered products leave the cart
+    // in the same transaction: without enough stock nothing is kept
     return this.create(
       {
         usuario: user._id,
         telefono: phone,
         productos: lines,
         total,
+        stockReservado: true,
       },
       {
-        afterSave: (pedido, session) =>
-          CartItem.updateOne({ userId: user._id }, { $set: { products: [] } }, { session }),
+        afterSave: async (pedido, session) => {
+          await inventoryService.reserveMainStock(stockLines(pedido), {
+            session,
+            motivo: orderLabel(pedido),
+          });
+          await CartItem.updateOne({ userId: user._id }, { $set: { products: [] } }, { session });
+        },
       }
     );
   }
 
   /**
-   * Update pedido
+   * Changes an order's status and moves its stock with it, in one
+   * transaction: Pendiente and Completado hold the stock, Cancelado gives
+   * it back, and reopening a cancelled order reserves it again (409
+   * OUT_OF_STOCK when it no longer fits). An order from before reservations
+   * (stockReservado false) never gives back stock it did not take.
+   *
+   * @param {string} id
+   * @param {'Pendiente'|'Completado'|'Cancelado'} nuevoEstado
+   * @param {{onlyIfPending?: boolean}} options - refuse unless the order is
+   *   still Pendiente when the transaction reads it (owner cancellations)
    */
-  async update(id, updateData) {
-    const sanitizedUpdate = sanitizeUpdateQuery(updateData);
-    const pedido = await Pedido.findByIdAndUpdate(
-      id,
-      sanitizedUpdate,
-      { new: true, runValidators: true }
-    );
-    
-    if (!pedido) {
-      throw new AppError('Pedido no encontrado', 404, 'PEDIDO_NOT_FOUND');
-    }
-    
-    return pedido;
+  async changeStatus(id, nuevoEstado, { onlyIfPending = false } = {}) {
+    return withTransaction(Pedido, async (session) => {
+      const pedido = await Pedido.findById(id, null, { session }).lean();
+      if (!pedido) {
+        throw new AppError('Pedido no encontrado', 404, 'PEDIDO_NOT_FOUND');
+      }
+      if (onlyIfPending && pedido.estado !== 'Pendiente') {
+        throw new AppError('No se puede cancelar un pedido que no está pendiente', 400, 'INVALID_STATE');
+      }
+
+      const holdsStock = nuevoEstado !== 'Cancelado';
+      let stockReservado = Boolean(pedido.stockReservado);
+      if (stockReservado && !holdsStock) {
+        await inventoryService.releaseMainStock(stockLines(pedido), {
+          session,
+          motivo: `${orderLabel(pedido)} cancelado`,
+        });
+        stockReservado = false;
+      } else if (!stockReservado && holdsStock && pedido.estado === 'Cancelado') {
+        await inventoryService.reserveMainStock(stockLines(pedido), {
+          session,
+          motivo: `${orderLabel(pedido)} reabierto`,
+        });
+        stockReservado = true;
+      }
+
+      // Guarded by the status read above: a concurrent change makes it miss
+      const updated = await Pedido.findOneAndUpdate(
+        { _id: pedido._id, estado: pedido.estado },
+        { $set: { estado: nuevoEstado, stockReservado } },
+        { new: true, runValidators: true, session }
+      );
+      if (!updated) {
+        throw new AppError('El pedido cambió mientras se actualizaba. Recargá e intentá de nuevo', 409, 'ORDER_CHANGED');
+      }
+      return updated;
+    });
   }
 
   /**

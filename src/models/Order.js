@@ -44,6 +44,12 @@ const pedidoSchema = new Schema({
     type: String,
     trim: true,
   },
+  // Whether the order currently holds its stock at the main store. Orders
+  // from before stock reservations never took any, so they lack it (false).
+  stockReservado: {
+    type: Boolean,
+    default: false,
+  },
 }, { timestamps: true });
 
 // Atomic numbering (counter + $inc): concurrent orders never share a number

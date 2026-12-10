@@ -228,6 +228,8 @@ Body para crear un pedido (el dueño sale del token; nombre y precio salen de la
 
 `telefono` es opcional si el perfil ya tiene uno; se normaliza a formato internacional (`+549...`) y se guarda también en el perfil.
 
+Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la misma transacción que el pedido y el vaciado del carrito). Si algún producto no alcanza responde `409 OUT_OF_STOCK` con un mensaje que nombra cada producto y lo que queda (por ejemplo `No hay stock suficiente de: Cera (quedan 1), Shampoo (sin stock)`) y no se crea nada. Al pasar a `Cancelado` el pedido devuelve su stock; al reabrir un cancelado (`Pendiente` o `Completado`) lo vuelve a reservar, con el mismo `409` si ya no alcanza. Un cambio de estado concurrente responde `409 ORDER_CHANGED`.
+
 ## Modelo de datos
 
 ### User
@@ -297,11 +299,14 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
   "productos": [{ "producto": "ObjectId", "nombre": "string", "cantidad": "number", "precio": "number" }],
   "total": "number",
   "estado": "Pendiente | Completado | Cancelado",
-  "telefono": "string"
+  "telefono": "string",
+  "stockReservado": "boolean"
 }
 ```
 
 `precio` es el precio unitario al momento del pedido según el rol. Los pedidos viejos pueden no tener `producto`, `precio` ni `total`.
+
+`stockReservado` indica si el pedido tiene su stock tomado. Los pedidos anteriores a las reservas no lo tienen (`false`): cancelarlos no devuelve stock que nunca descontaron.
 
 ## Seguridad
 

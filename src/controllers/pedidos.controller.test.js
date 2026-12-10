@@ -76,9 +76,9 @@ const ORDER_ID = '64b7f0c2a1b2c3d4e5f60799';
 const stubOrder = (estado) => {
   const updates = [];
   pedidoService.findById = async (id) => (id === ORDER_ID ? { _id: ORDER_ID, usuario: OWNER_ID, estado } : null);
-  pedidoService.update = async (id, data) => {
-    updates.push({ id, data });
-    return { _id: id, ...data };
+  pedidoService.changeStatus = async (id, estado, options = {}) => {
+    updates.push({ id, data: { estado }, onlyIfPending: Boolean(options.onlyIfPending) });
+    return { _id: id, estado };
   };
   return updates;
 };
@@ -90,11 +90,11 @@ const statusRequest = ({ role = 'minorista', userId = OWNER_ID, nuevoEstado }) =
   body: { nuevoEstado },
 });
 
-const originalStatusFns = { findById: pedidoService.findById, update: pedidoService.update };
+const originalStatusFns = { findById: pedidoService.findById, changeStatus: pedidoService.changeStatus };
 
 afterEach(() => {
   pedidoService.findById = originalStatusFns.findById;
-  pedidoService.update = originalStatusFns.update;
+  pedidoService.changeStatus = originalStatusFns.changeStatus;
 });
 
 test('modificarEstadoPedido forbids the owner from completing their own order', async () => {
@@ -124,7 +124,7 @@ test('modificarEstadoPedido lets the owner cancel a pending order', async () => 
 
   assert.equal(err, undefined);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(updates, [{ id: ORDER_ID, data: { estado: 'Cancelado' } }]);
+  assert.deepEqual(updates, [{ id: ORDER_ID, data: { estado: 'Cancelado' }, onlyIfPending: true }]);
 });
 
 test('modificarEstadoPedido refuses an owner cancel of a non-pending order with 400 INVALID_STATE', async () => {
@@ -164,7 +164,7 @@ test('cancelPedido cancels a pending order of its owner', async () => {
 
   assert.equal(err, undefined);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(updates, [{ id: ORDER_ID, data: { estado: 'Cancelado' } }]);
+  assert.deepEqual(updates, [{ id: ORDER_ID, data: { estado: 'Cancelado' }, onlyIfPending: true }]);
 });
 
 test('modificarEstadoPedido forbids a user who does not own the order', async () => {
@@ -189,5 +189,5 @@ test('modificarEstadoPedido keeps full status control for admins', async () => {
 
   assert.equal(err, undefined);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(updates, [{ id: ORDER_ID, data: { estado: 'Completado' } }]);
+  assert.deepEqual(updates, [{ id: ORDER_ID, data: { estado: 'Completado' }, onlyIfPending: false }]);
 });

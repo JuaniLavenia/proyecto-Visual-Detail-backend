@@ -6,9 +6,11 @@ const Pedido = require('../models/Order');
 const User = require('../models/User');
 const Producto = require('../models/Product');
 const CartItem = require('../models/Cart');
+const inventoryService = require('./inventory.service');
 const pedidoService = require('./pedido.service');
 
 const original = {
+  reserveMainStock: inventoryService.reserveMainStock,
   save: Pedido.prototype.save,
   userUpdateOne: User.updateOne,
   productFind: Producto.find,
@@ -52,6 +54,8 @@ beforeEach(() => {
   productQueries = [];
   cartClears = [];
   txEvents = [];
+  // Stock reservation is covered by pedido-stock.test.js
+  inventoryService.reserveMainStock = async () => [];
   Pedido.startSession = async () => fakeSession();
   CartItem.updateOne = async (filter, update, options) => {
     cartClears.push({ filter, update, options });
@@ -82,6 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  inventoryService.reserveMainStock = original.reserveMainStock;
   Pedido.prototype.save = original.save;
   User.updateOne = original.userUpdateOne;
   Producto.find = original.productFind;
