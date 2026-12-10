@@ -77,4 +77,15 @@ const withTransaction = async (
   }
 };
 
-module.exports = { withTransaction, isTransientTransactionError };
+// Retry policy for request transactions on shared stock (web orders, store
+// sales). Concurrent writers of one product are served one at a time (each
+// takes over a second on Atlas), so the losers retry within a time budget
+// that stays below the 10 s Netlify Functions timeout.
+const STOCK_TRANSACTION_RETRY = Object.freeze({
+  retries: 30,
+  backoffMs: 50,
+  maxBackoffMs: 200,
+  maxRetryMs: 6000,
+});
+
+module.exports = { withTransaction, isTransientTransactionError, STOCK_TRANSACTION_RETRY };

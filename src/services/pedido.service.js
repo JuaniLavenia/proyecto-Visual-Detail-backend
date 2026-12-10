@@ -13,21 +13,13 @@ const { escapeRegex } = require('./product-query');
 const { buildUserFilter } = require('./user.service');
 const { normalizePhone, MAX_PRODUCT_QUANTITY } = require('../validators/pedido.validators');
 const { ensureOrderCounter } = require('./order-counter');
-const { withTransaction } = require('../utils/with-transaction');
+const { withTransaction, STOCK_TRANSACTION_RETRY } = require('../utils/with-transaction');
 const inventoryService = require('./inventory.service');
 
 const ESTADOS = ['Pendiente', 'Completado', 'Cancelado'];
 
-// Retry policy for order transactions that lose a write conflict. Concurrent
-// orders for one product are served one at a time (each takes over a second
-// on Atlas), so the losers retry within a time budget that stays below the
-// 10 s Netlify Functions timeout.
-const ORDER_TRANSACTION_RETRY = Object.freeze({
-  retries: 30,
-  backoffMs: 50,
-  maxBackoffMs: 200,
-  maxRetryMs: 6000,
-});
+// Retry policy shared with store sales (see utils/with-transaction)
+const ORDER_TRANSACTION_RETRY = STOCK_TRANSACTION_RETRY;
 
 const orderLabel = (pedido) => `Pedido #${pedido.numeroPedido}`;
 

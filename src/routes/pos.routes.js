@@ -7,6 +7,7 @@ const { authenticateStore, requireSeller } = require('../middleware/store.middle
 const { requestValidation } = require('../middleware/common.middleware');
 const { sessionLimiter } = require('../middleware/rate-limiter');
 const pos = require('../controllers/pos.controller');
+const { MEDIOS_PAGO } = require('../models/Venta');
 
 const PIN_PATTERN = /^\d{4,6}$/;
 const PIN_MESSAGE = 'El PIN tiene que tener entre 4 y 6 números';
@@ -95,5 +96,42 @@ router.post(
 );
 
 router.get('/pos/sesion', authenticateStore, requireSeller, pos.getSession);
+
+// ---------- store account + active seller: sales ----------
+
+const MAX_SALE_LINES = 100;
+const MAX_LINE_QUANTITY = 999;
+
+router.get('/pos/productos', authenticateStore, requireSeller, pos.listCatalog);
+
+router.post(
+  '/pos/ventas',
+  authenticateStore,
+  requireSeller,
+  [
+    body('lineas')
+      .isArray({ min: 1, max: MAX_SALE_LINES })
+      .withMessage(`La venta tiene que tener entre 1 y ${MAX_SALE_LINES} productos`),
+    body('lineas.*.productId').isMongoId().withMessage('Producto inválido'),
+    // A real JSON integer: "2" or 1.5 are refused
+    body('lineas.*.cantidad')
+      .custom((value) => Number.isInteger(value) && value >= 1 && value <= MAX_LINE_QUANTITY)
+      .withMessage(`La cantidad tiene que ser un número entero entre 1 y ${MAX_LINE_QUANTITY}`),
+    body('medioPago')
+      .isIn(MEDIOS_PAGO)
+      .withMessage(`Medio de pago inválido. Debe ser: ${MEDIOS_PAGO.join(', ')}`),
+  ],
+  requestValidation,
+  pos.createSale
+);
+
+router.get(
+  '/pos/ventas/:id',
+  authenticateStore,
+  requireSeller,
+  [param('id').isMongoId().withMessage('ID de venta inválido')],
+  requestValidation,
+  pos.getSale
+);
 
 module.exports = router;
