@@ -79,14 +79,7 @@ const toAdminOrder = (order) => {
   };
 };
 
-/**
- * Unit price for a buyer role: mayoristas pay the wholesale price when the
- * product has one; everyone else pays the retail price.
- */
-const unitPriceFor = (product, role) =>
-  role === 'mayorista' && typeof product.precioMayorista === 'number'
-    ? product.precioMayorista
-    : product.price;
+const { unitPriceFor } = require('../utils/unit-price');
 
 const roundMoney = (value) => Math.round(value * 100) / 100;
 

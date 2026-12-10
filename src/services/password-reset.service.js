@@ -21,6 +21,7 @@ const RESET_TOKEN_EXPIRY = '15m';
 const FORGOT_MIN_RESPONSE_MS = 8000;
 // Invites for admin-created users: same token design, longer window
 const INVITE_TOKEN_EXPIRY = '72h';
+const INVITE_VALIDITY_LABEL = '72 horas';
 
 const invalidTokenError = () =>
   new AppError('El link de recuperación es inválido', 400, 'INVALID_RESET_TOKEN');
@@ -50,13 +51,13 @@ const buildResetMail = (link) => ({
   ].join('\n'),
 });
 
-const buildInviteMail = (link) => ({
+const buildInviteMail = (link, validity = INVITE_VALIDITY_LABEL) => ({
   subject: 'Bienvenido a Visual Detail - Definí tu contraseña',
   html: `<!DOCTYPE html>
 <html lang="es">
   <body>
     <h1>¡Bienvenido a Visual Detail!</h1>
-    <p>Te crearon una cuenta en Visual Detail. Para empezar a usarla, definí tu contraseña con el siguiente link. El link es válido por 72 horas.</p>
+    <p>Te crearon una cuenta en Visual Detail. Para empezar a usarla, definí tu contraseña con el siguiente link. El link es válido por ${validity}.</p>
     <p><a href="${link}">Hacé click acá para definir tu contraseña</a></p>
     <p>Si el link expiró, pedí uno nuevo desde "¿Olvidaste tu contraseña?" o contactá a un administrador.</p>
     <p>Saludos,<br>El equipo de Visual-Detailing</p>
@@ -65,7 +66,7 @@ const buildInviteMail = (link) => ({
   text: [
     '¡Bienvenido a Visual Detail!',
     '',
-    'Te crearon una cuenta en Visual Detail. Para empezar a usarla, definí tu contraseña con el siguiente link. El link es válido por 72 horas:',
+    `Te crearon una cuenta en Visual Detail. Para empezar a usarla, definí tu contraseña con el siguiente link. El link es válido por ${validity}:`,
     link,
     '',
     'Si el link expiró, pedí uno nuevo desde "¿Olvidaste tu contraseña?" o contactá a un administrador.',
@@ -107,8 +108,11 @@ class PasswordResetService {
    * password. Uses the reset link (resetPassword applies it) with a 72 h
    * expiry. Rejects when the mail could not be sent.
    */
-  async sendInviteMail(user) {
-    const { subject, html, text } = buildInviteMail(this.buildResetLink(user, INVITE_TOKEN_EXPIRY));
+  async sendInviteMail(user, { days } = {}) {
+    // Clients created at the store get a longer window (they may not open
+    // the mail the same day); admin invites keep the default
+    const link = this.buildResetLink(user, days ? `${days}d` : INVITE_TOKEN_EXPIRY);
+    const { subject, html, text } = buildInviteMail(link, days ? `${days} días` : INVITE_VALIDITY_LABEL);
     await mailer.sendMail({ to: user.email, subject, html, text });
   }
 
