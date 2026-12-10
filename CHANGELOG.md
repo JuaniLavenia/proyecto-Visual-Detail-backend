@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.6.0...v1.7.0) (2026-12-10)
+
+
+### Features
+
+* **orders:** reserve stock for web orders and give it back on cancel ([#40](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/40)) ([6101ae6](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/6101ae6a3d2c31c9832a3ed7690aec40d48c2fc1))
+
 ## [1.6.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.5.1...v1.6.0) (2026-12-10)
 
 
