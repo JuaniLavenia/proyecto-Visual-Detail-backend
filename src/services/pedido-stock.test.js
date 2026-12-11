@@ -365,3 +365,17 @@ test('an order closed at the store keeps its status and stock: any change answer
     restorers.splice(0).reverse().forEach((restore) => restore());
   }
 });
+
+test('the owner cancelling an order closed at the store gets 409 ORDER_CLOSED_AT_STORE and no stock moves', async () => {
+  const session = fakeSession();
+  const inventory = spyInventory();
+  const writes = stubOrder({ estado: 'Completado', stockReservado: true, venta: '64b7f0c2a1b2c3d4e5f60d01' });
+
+  await assert.rejects(pedidoService.changeStatus(ORDER_ID, 'Cancelado', { onlyIfPending: true }), {
+    statusCode: 409,
+    code: 'ORDER_CLOSED_AT_STORE',
+  });
+  assert.deepEqual(inventory, []);
+  assert.equal(lastWrite(writes), undefined);
+  assert.deepEqual(session.events, ['start', 'abort', 'end']);
+});
