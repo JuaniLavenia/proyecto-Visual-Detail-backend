@@ -1,10 +1,11 @@
 const { query, body, param } = require('express-validator');
 const { normalizePhone, PHONE_INVALID_MESSAGE } = require('./pedido.validators');
+const { normalizeAddress, ADDRESS_INVALID_MESSAGE } = require('./entrega.validators');
 
 const MAX_SEARCH_LENGTH = 100;
 const MAX_NAME_LENGTH = 80;
 const ADMIN_EDITABLE_FIELDS = ['name', 'email', 'role', 'isActive', 'sucursal'];
-const PROFILE_EDITABLE_FIELDS = ['name', 'phone'];
+const PROFILE_EDITABLE_FIELDS = ['name', 'phone', 'direccion'];
 const ROLE_VALUES = ['minorista', 'mayorista', 'admin', 'sucursal'];
 const STATUS_VALUES = ['active', 'inactive'];
 const SORT_VALUES = ['newest', 'email'];
@@ -157,6 +158,13 @@ const updateProfileValidation = [
     .withMessage(PHONE_INVALID_MESSAGE)
     .bail()
     .customSanitizer((value) => (value === '' ? null : normalizePhone(value))),
+  // Delivery address; null clears it
+  body('direccion')
+    .optional()
+    .custom((value) => value === null || normalizeAddress(value) !== null)
+    .withMessage(ADDRESS_INVALID_MESSAGE)
+    .bail()
+    .customSanitizer((value) => (value === null ? null : normalizeAddress(value))),
 ];
 
 module.exports = {

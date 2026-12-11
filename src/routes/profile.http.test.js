@@ -141,3 +141,47 @@ test('the profile response exposes name and phone but never secrets', async () =
     phone: null,
   });
 });
+
+// ---------- delivery address (U7a) ----------
+
+const ADDRESS_MESSAGE_START = 'Dirección inválida';
+
+test('a user saves their delivery address (normalized) and it comes back in the profile', async () => {
+  const res = await putProfile(USER_ID, {
+    direccion: { calle: '  Lamadrid   50 ', ciudad: 'Yerba Buena', indicaciones: ' Piso 2 ', otro: 'x' },
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(update.calls, [
+    [USER_ID, { direccion: { calle: 'Lamadrid 50', ciudad: 'Yerba Buena', indicaciones: 'Piso 2' } }],
+  ]);
+  assert.deepEqual(res.body.data.usuario.direccion, { calle: 'Lamadrid 50', ciudad: 'Yerba Buena', indicaciones: 'Piso 2' });
+});
+
+test('direccion: null clears the delivery address', async () => {
+  const res = await putProfile(USER_ID, { direccion: null });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(update.calls, [[USER_ID, { direccion: null }]]);
+});
+
+test('a malformed delivery address is rejected and nothing is written', async () => {
+  for (const direccion of ['Lamadrid 50', [], {}, { calle: 'Lamadrid 50' }, { calle: 1, ciudad: 'Yerba Buena' }, { calle: ['a'], ciudad: 'b' }]) {
+    const res = await putProfile(USER_ID, { direccion });
+    assertValidationError(res, 'direccion');
+    assert.ok(res.body.error.details.find((d) => d.field === 'direccion').message.startsWith(ADDRESS_MESSAGE_START));
+  }
+});
+
+test('the address can be saved together with name and phone, and an admin can edit another user', async () => {
+  const res = await putProfile(
+    OTHER_USER_ID,
+    { name: 'Bruno', phone: '+54 9 11 2345-6789', direccion: { calle: 'Lamadrid 50', ciudad: 'Yerba Buena' } },
+    ADMIN_ID
+  );
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(update.calls, [
+    [OTHER_USER_ID, { name: 'Bruno', phone: '+5491123456789', direccion: { calle: 'Lamadrid 50', ciudad: 'Yerba Buena' } }],
+  ]);
+});

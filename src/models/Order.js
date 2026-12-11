@@ -1,5 +1,7 @@
 const { Schema, model } = require("mongoose");
 const { nextOrderNumber } = require("../services/order-counter");
+const { direccionSchema } = require("./User");
+const { TIPOS_ENTREGA, MAX_COSTO_ENVIO } = require("../validators/entrega.validators");
 
 const pedidoSchema = new Schema({
   numeroPedido: {
@@ -49,6 +51,26 @@ const pedidoSchema = new Schema({
   stockReservado: {
     type: Boolean,
     default: false,
+  },
+  // How the client gets it. Orders from before deliveries lack the field:
+  // read a missing value as "retiro".
+  tipoEntrega: {
+    type: String,
+    enum: TIPOS_ENTREGA,
+    default: "retiro",
+  },
+  // Snapshot of the delivery address at order time (only for "envio")
+  direccionEnvio: {
+    type: direccionSchema,
+    default: undefined,
+  },
+  // Shipping cost agreed with the client; 0 until the owner sets it when
+  // closing the order at the store
+  costoEnvio: {
+    type: Number,
+    default: 0,
+    min: 0,
+    max: MAX_COSTO_ENVIO,
   },
   // The store sale that closed this order (sales mode). From then on the
   // order and its stock belong to that sale, so its status no longer changes.

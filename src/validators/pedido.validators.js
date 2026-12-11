@@ -1,4 +1,10 @@
 const { body, query } = require('express-validator');
+const {
+  normalizeAddress,
+  isTipoEntrega,
+  ADDRESS_INVALID_MESSAGE,
+  TIPO_ENTREGA_MESSAGE,
+} = require('./entrega.validators');
 
 const ESTADO_VALUES = ['Pendiente', 'Completado', 'Cancelado'];
 const MAX_SEARCH_LENGTH = 100;
@@ -71,6 +77,18 @@ const createPedidoValidation = [
     .withMessage(PHONE_INVALID_MESSAGE)
     .bail()
     .customSanitizer(normalizePhone),
+  // Omitted or null: a pickup. A real string only ("envio" needs an address)
+  body('tipoEntrega')
+    .optional({ values: 'null' })
+    .custom(isTipoEntrega)
+    .withMessage(TIPO_ENTREGA_MESSAGE),
+  // Omitted, null or empty: the profile address is used instead (envio only)
+  body('direccion')
+    .optional({ values: 'falsy' })
+    .custom((value) => normalizeAddress(value) !== null)
+    .withMessage(ADDRESS_INVALID_MESSAGE)
+    .bail()
+    .customSanitizer(normalizeAddress),
 ];
 
 // GET /admin/pedidos - admin list query params

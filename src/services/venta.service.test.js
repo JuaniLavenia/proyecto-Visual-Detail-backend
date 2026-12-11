@@ -319,6 +319,9 @@ test('listWebOrders returns the pending orders that hold stock, oldest first, wi
         { nombre: 'Shampoo', cantidad: 1, precio: 800 },
       ],
       total: 3600,
+      // An order without a delivery type (legacy or pickup) is a retiro
+      tipoEntrega: 'retiro',
+      direccionEnvio: null,
     },
   ]);
 });
@@ -403,4 +406,247 @@ test('closeWebOrder is refused at a store that is not the main one', async () =>
 
   await assert.rejects(close({ sucursal: BRANCH }), { statusCode: 404, code: 'PEDIDO_NOT_FOUND' });
   assert.equal(calls.updates.length, 0);
+});
+
+// ---------- deliveries (U7a) ----------
+
+const ADDRESS = { calle: 'Lamadrid 50', ciudad: 'Yerba Buena', indicaciones: 'Piso 2' };
+
+test('a counter sale keeps its previous shape: no delivery, no shipping, total is the lines', async () => {
+  setup();
+
+  const venta = await sell();
+
+  assert.equal(venta.entrega, null);
+  assert.equal(venta.costoEnvio, 0);
+  assert.equal(venta.total, 4600);
+});
+
+test('a counter sale para enviar saves a pending delivery with the address and a total that includes the shipping', async () => {
+  const { calls } = setup();
+
+  const venta = await sell({ entrega: { direccion: ADDRESS }, costoEnvio: 1500 });
+
+  assert.deepEqual(venta.entrega, { direccion: ADDRESS, estado: 'pendiente' });
+  assert.equal(venta.costoEnvio, 1500);
+  assert.equal(venta.total, 4600 + 1500);
+  // The lines still add up to the total minus the shipping; no stock difference
+  assert.equal(venta.lineas.reduce((sum, l) => sum + l.subtotal, 0), venta.total - venta.costoEnvio);
+  assert.equal(calls.sell.length, 1);
+});
+
+test('a counter sale para enviar without shipping cost charges 0 and rounds a given cost to cents', async () => {
+  setup();
+
+  const free = await sell({ entrega: { direccion: ADDRESS } });
+  assert.equal(free.costoEnvio, 0);
+  assert.equal(free.total, 4600);
+
+  const rounded = await sell({ entrega: { direccion: ADDRESS }, costoEnvio: 1500.456 });
+  assert.equal(rounded.costoEnvio, 1500.46);
+  assert.equal(rounded.total, 4600 + 1500.46);
+});
+
+test('a shipping cost without a delivery is refused before taking a number or stock', async () => {
+  const { calls } = setup();
+
+  await assert.rejects(sell({ costoEnvio: 500 }), {
+    statusCode: 400,
+    code: 'SHIPPING_NOT_APPLICABLE',
+    message: 'El costo de envío solo aplica a una venta para enviar',
+  });
+  assert.equal(calls.counter, 0);
+  assert.equal(calls.sell.length, 0);
+});
+
+const envioOrder = (overrides = {}) =>
+  pendingOrder({ tipoEntrega: 'envio', direccionEnvio: ADDRESS, ...overrides });
+
+test('closing a retiro web order keeps its previous shape: no delivery, no shipping, same total', async () => {
+  const { calls } = setupClose();
+
+  const venta = await close();
+
+  const [[[doc]]] = calls.created;
+  assert.equal(doc.entrega, null);
+  assert.equal(doc.costoEnvio, 0);
+  assert.equal(venta.total, 3600);
+  assert.equal(calls.updates[0][1].$set.costoEnvio, 0);
+});
+
+test('closing an envio web order creates a pending delivery with the order address and the shipping cost', async () => {
+  const { calls } = setupClose({ order: envioOrder() });
+
+  const venta = await close({ costoEnvio: 800 });
+
+  const [[filter, update]] = calls.updates;
+  // The guard is unchanged: the reservation is consumed exactly once
+  assert.deepEqual(filter, { _id: PEDIDO_ID, estado: 'Pendiente', stockReservado: true, venta: null });
+  assert.equal(update.$set.estado, 'Completado');
+  assert.equal(update.$set.costoEnvio, 800);
+  assert.deepEqual(venta.entrega, { direccion: ADDRESS, estado: 'pendiente' });
+  assert.equal(venta.costoEnvio, 800);
+  assert.equal(venta.total, 3600 + 800);
+  assert.equal(calls.sell, 0);
+});
+
+test('closing an envio web order without a shipping cost charges 0', async () => {
+  setupClose({ order: envioOrder() });
+
+  const venta = await close();
+
+  assert.equal(venta.costoEnvio, 0);
+  assert.equal(venta.total, 3600);
+  assert.equal(venta.entrega.estado, 'pendiente');
+});
+
+test('a shipping cost on a retiro web order is refused before taking a sale number', async () => {
+  const { calls } = setupClose();
+
+  await assert.rejects(close({ costoEnvio: 800 }), {
+    statusCode: 400,
+    code: 'SHIPPING_NOT_APPLICABLE',
+    message: 'Este pedido es para retirar: no lleva costo de envío',
+  });
+  assert.equal(calls.counter, 0);
+  assert.equal(calls.updates.length, 0);
+});
+
+test('a retiro web order with a shipping cost of 0 closes normally', async () => {
+  setupClose();
+
+  const venta = await close({ costoEnvio: 0 });
+
+  assert.equal(venta.entrega, null);
+});
+
+test('listWebOrders shows the delivery type and address of an envio order', async () => {
+  stub(Pedido, 'find', () => query([envioOrder()]));
+
+  const [order] = await ventaService.listWebOrders(STORE);
+
+  assert.equal(order.tipoEntrega, 'envio');
+  assert.deepEqual(order.direccionEnvio, ADDRESS);
+});
+
+test('listWebOrders selects the delivery fields', async () => {
+  const seen = {};
+  stub(Pedido, 'find', () => query([], seen));
+
+  await ventaService.listWebOrders(STORE);
+
+  assert.match(seen.select[0], /tipoEntrega/);
+  assert.match(seen.select[0], /direccionEnvio/);
+});
+
+// Pending deliveries list and "marcar entregado"
+
+const DELIVERY = {
+  _id: '64b7f0c2a1b2c3d4e5f60e01',
+  numeroVenta: 12,
+  createdAt: new Date('2026-12-09T15:00:00Z'),
+  clienteNombre: 'Caro',
+  cliente: { _id: MINORISTA._id, phone: '+5493815550000' },
+  pedidoOrigen: null,
+  lineas: [{ producto: CERA._id, nombre: 'Cera', precioUnitario: 1500, cantidad: 2, subtotal: 3000 }],
+  costoEnvio: 500,
+  total: 3500,
+  medioPago: 'efectivo',
+  entrega: { direccion: ADDRESS, estado: 'pendiente', entregadoEn: null, entregadoPor: null },
+};
+
+test('listDeliveries returns the pending deliveries of the store, oldest first, with address, phone, lines and amounts', async () => {
+  const seen = {};
+  const filters = [];
+  const populates = [];
+  stub(Venta, 'find', (filter) => {
+    filters.push(filter);
+    const chain = query([DELIVERY, { ...DELIVERY, _id: 'v2', numeroVenta: 13, cliente: null, clienteNombre: null, pedidoOrigen: { numeroPedido: 42, telefono: '+5493815551234' } }], seen);
+    chain.populate = (...args) => (populates.push(args), chain);
+    return chain;
+  });
+
+  const list = await ventaService.listDeliveries(STORE);
+
+  assert.deepEqual(filters, [{ sucursal: STORE._id, 'entrega.estado': 'pendiente' }]);
+  assert.deepEqual(seen.sort, [{ createdAt: 1 }]);
+  assert.deepEqual(seen.limit, [100]);
+  assert.deepEqual(populates.map(([path]) => path).sort(), ['cliente', 'pedidoOrigen']);
+  assert.deepEqual(list, [
+    {
+      _id: DELIVERY._id,
+      numeroVenta: 12,
+      fecha: DELIVERY.createdAt,
+      origen: 'local',
+      numeroPedido: null,
+      clienteNombre: 'Caro',
+      telefono: '+5493815550000',
+      direccion: ADDRESS,
+      productos: [{ nombre: 'Cera', cantidad: 2 }],
+      costoEnvio: 500,
+      total: 3500,
+      medioPago: 'efectivo',
+    },
+    {
+      _id: 'v2',
+      numeroVenta: 13,
+      fecha: DELIVERY.createdAt,
+      origen: 'web',
+      numeroPedido: 42,
+      clienteNombre: null,
+      telefono: '+5493815551234',
+      direccion: ADDRESS,
+      productos: [{ nombre: 'Cera', cantidad: 2 }],
+      costoEnvio: 500,
+      total: 3500,
+      medioPago: 'efectivo',
+    },
+  ]);
+});
+
+const markDelivered = (overrides = {}) =>
+  ventaService.markDelivered({ sucursal: STORE, vendedor: SELLER, ventaId: DELIVERY._id, ...overrides });
+
+test('markDelivered flips a pending delivery once with a guarded update, recording seller and date', async () => {
+  const updates = [];
+  stub(Venta, 'findOneAndUpdate', (filter, update, options) => {
+    updates.push([filter, update, options]);
+    const set = Object.fromEntries(Object.entries(update.$set).map(([key, value]) => [key.replace('entrega.', ''), value]));
+    return lean({ ...DELIVERY, entrega: { ...DELIVERY.entrega, ...set } });
+  });
+  stub(Venta, 'findOne', () => assert.fail('no extra read when the update wins'));
+
+  const before = Date.now();
+  const venta = await markDelivered();
+
+  const [[filter, update]] = updates;
+  assert.deepEqual(filter, { _id: DELIVERY._id, sucursal: STORE._id, 'entrega.estado': 'pendiente' });
+  assert.equal(update.$set['entrega.estado'], 'entregado');
+  assert.equal(update.$set['entrega.entregadoPor'], 'Carlos');
+  assert.ok(update.$set['entrega.entregadoEn'] instanceof Date);
+  assert.ok(update.$set['entrega.entregadoEn'].getTime() >= before);
+  assert.deepEqual(Object.keys(update), ['$set']);
+  assert.equal(venta.entrega.estado, 'entregado');
+});
+
+test('markDelivered on an already delivered sale answers 409 DELIVERY_ALREADY_DONE and writes nothing else', async () => {
+  stub(Venta, 'findOneAndUpdate', () => lean(null));
+  stub(Venta, 'findOne', (filter) => {
+    assert.deepEqual(filter, { _id: DELIVERY._id, sucursal: STORE._id });
+    return { select: () => lean({ entrega: { ...DELIVERY.entrega, estado: 'entregado' } }) };
+  });
+
+  await assert.rejects(markDelivered(), {
+    statusCode: 409,
+    code: 'DELIVERY_ALREADY_DONE',
+    message: 'Este envío ya se marcó como entregado',
+  });
+});
+
+test('markDelivered answers 404 for a sale of another store, an unknown one or one that is not a delivery', async () => {
+  stub(Venta, 'findOneAndUpdate', () => lean(null));
+  for (const found of [null, { entrega: null }, {}]) {
+    stub(Venta, 'findOne', () => ({ select: () => lean(found) }));
+    await assert.rejects(markDelivered(), { statusCode: 404, code: 'DELIVERY_NOT_FOUND', message: 'Envío no encontrado' });
+  }
 });

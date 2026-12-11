@@ -16,6 +16,7 @@ const {
 } = require('../test-helpers/http-app');
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
+const { AppError: DeliveryError } = require('../middleware/error.middleware');
 
 const config = require('../config');
 const Sucursal = require('../models/Sucursal');
@@ -595,4 +596,146 @@ test('POST /api/pos/pedidos/:id/cerrar closes the order for the session store an
   assert.deepEqual(args.vendedor, { _id: VENDEDOR_ID, nombre: 'Carlos' });
   assert.equal(args.pedidoId, ORDER_ID);
   assert.equal(args.medioPago, 'debito');
+});
+
+// ---------- deliveries (U7a) ----------
+
+const DELIVERY_ID = '64b7f0c2a1b2c3d4e5f60e01';
+const SALE_BODY = { lineas: [{ productId: VENDEDOR_ID, cantidad: 1 }], medioPago: 'efectivo' };
+
+test('POST /api/pos/ventas without delivery fields forwards none of them (previous behaviour)', async () => {
+  stubActiveSeller();
+  const create = stub(ventaService, 'create', spy({ _id: 'v1' }));
+
+  const res = await send('post', '/api/pos/ventas', { ...asSeller(), body: SALE_BODY });
+
+  assert.equal(res.status, 201);
+  assert.deepEqual(Object.keys(create.calls[0][0]).sort(), ['lineas', 'medioPago', 'sucursal', 'vendedor']);
+});
+
+test('POST /api/pos/ventas forwards a normalized delivery address and the shipping cost', async () => {
+  stubActiveSeller();
+  const create = stub(ventaService, 'create', spy({ _id: 'v1' }));
+
+  const res = await send('post', '/api/pos/ventas', {
+    ...asSeller(),
+    body: {
+      ...SALE_BODY,
+      entrega: { direccion: { calle: '  Lamadrid  50 ', ciudad: 'Yerba Buena', indicaciones: '', x: 1 }, estado: 'entregado' },
+      costoEnvio: 1500,
+    },
+  });
+
+  assert.equal(res.status, 201);
+  const [args] = create.calls[0];
+  // Only the address is taken from "entrega": the state is never set by the client
+  assert.deepEqual(args.entrega, { direccion: { calle: 'Lamadrid 50', ciudad: 'Yerba Buena' } });
+  assert.equal(args.costoEnvio, 1500);
+});
+
+test('POST /api/pos/ventas refuses a malformed delivery or shipping cost', async () => {
+  stubActiveSeller();
+  const create = stub(ventaService, 'create', spy({}));
+  const entrega = { direccion: { calle: 'Lamadrid 50', ciudad: 'Yerba Buena' } };
+
+  for (const extra of [
+    { entrega: 'Lamadrid 50' },
+    { entrega: [] },
+    { entrega: {} },
+    { entrega: { direccion: {} } },
+    { entrega: { direccion: { calle: 'Lamadrid 50' } } },
+    { entrega: { direccion: [{ calle: 'a', ciudad: 'b' }] } },
+    { entrega, costoEnvio: -1 },
+    { entrega, costoEnvio: '1500' },
+    { entrega, costoEnvio: [1500] },
+    { entrega, costoEnvio: 10000000 },
+    { entrega, costoEnvio: null },
+  ]) {
+    const res = await send('post', '/api/pos/ventas', { ...asSeller(), body: { ...SALE_BODY, ...extra } });
+    assert.equal(res.status, 400, JSON.stringify(extra));
+  }
+  assert.equal(create.calls.length, 0);
+});
+
+test('POST /api/pos/pedidos/:id/cerrar forwards an optional shipping cost and refuses a malformed one', async () => {
+  stubActiveSeller();
+  const closeOrder = stub(ventaService, 'closeWebOrder', spy({ _id: 'v1' }));
+  const path = `/api/pos/pedidos/${ORDER_ID}/cerrar`;
+
+  for (const costoEnvio of [-5, '800', [800], null, 10000000]) {
+    const res = await send('post', path, { ...asSeller(), body: { medioPago: 'efectivo', costoEnvio } });
+    assert.equal(res.status, 400, JSON.stringify(costoEnvio));
+  }
+  assert.equal(closeOrder.calls.length, 0);
+
+  const res = await send('post', path, { ...asSeller(), body: { medioPago: 'efectivo', costoEnvio: 800, direccion: 'x' } });
+  assert.equal(res.status, 201);
+  assert.deepEqual(Object.keys(closeOrder.calls[0][0]).sort(), ['costoEnvio', 'medioPago', 'pedidoId', 'sucursal', 'vendedor']);
+  assert.equal(closeOrder.calls[0][0].costoEnvio, 800);
+});
+
+for (const route of [
+  { method: 'get', path: '/api/pos/envios' },
+  { method: 'post', path: `/api/pos/envios/${DELIVERY_ID}/entregado` },
+]) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+
+  test(`${label} refuses a customer and an admin with 403 STORE_ACCOUNT_REQUIRED`, async () => {
+    for (const uid of [USER_ID, ADMIN_ID]) {
+      const res = await send(route.method, route.path, { token: accessTokenFor(uid) });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
+    }
+  });
+
+  test(`${label} needs an active seller (403 SELLER_REQUIRED)`, async () => {
+    const res = await send(route.method, route.path, { token: storeToken() });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+  });
+}
+
+test('GET /api/pos/envios lists the pending deliveries of the session store', async () => {
+  stubActiveSeller();
+  const deliveries = [{ _id: DELIVERY_ID, numeroVenta: 12 }];
+  const list = stub(ventaService, 'listDeliveries', spy(deliveries));
+
+  const res = await send('get', '/api/pos/envios', asSeller());
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, deliveries);
+  assert.equal(String(list.calls[0][0]._id), SUCURSAL_ID);
+});
+
+test('POST /api/pos/envios/:ventaId/entregado validates the id and marks the delivery for the session store and seller', async () => {
+  stubActiveSeller();
+  const mark = stub(ventaService, 'markDelivered', spy({ _id: DELIVERY_ID, entrega: { estado: 'entregado' } }));
+
+  const bad = await send('post', '/api/pos/envios/abc/entregado', asSeller());
+  assert.equal(bad.status, 400);
+  assert.equal(mark.calls.length, 0);
+
+  const res = await send('post', `/api/pos/envios/${DELIVERY_ID}/entregado`, { ...asSeller(), body: { estado: 'pendiente', entregadoPor: 'otro' } });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.message, 'Envío marcado como entregado');
+  assert.equal(res.body.data.entrega.estado, 'entregado');
+  const [args] = mark.calls[0];
+  // Nothing is read from the body: the seller and the store come from the session
+  assert.deepEqual(Object.keys(args).sort(), ['sucursal', 'vendedor', 'ventaId']);
+  assert.equal(String(args.sucursal._id), SUCURSAL_ID);
+  assert.deepEqual(args.vendedor, { _id: VENDEDOR_ID, nombre: 'Carlos' });
+  assert.equal(args.ventaId, DELIVERY_ID);
+});
+
+test('POST /api/pos/envios/:ventaId/entregado passes the 409 of a delivery already marked through', async () => {
+  stubActiveSeller();
+  stub(ventaService, 'markDelivered', async () => {
+    throw new DeliveryError('Este envío ya se marcó como entregado', 409, 'DELIVERY_ALREADY_DONE');
+  });
+
+  const res = await send('post', `/api/pos/envios/${DELIVERY_ID}/entregado`, asSeller());
+
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'DELIVERY_ALREADY_DONE');
 });

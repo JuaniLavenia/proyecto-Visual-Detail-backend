@@ -8,6 +8,8 @@ const { escapeRegex } = require('./product-query');
 const CLIENT_ROLES = ['minorista', 'mayorista'];
 // Only what the seller needs: who it is and which price applies
 const CLIENT_FIELDS = 'name phone role';
+// The search also returns the delivery address, to prefill a sale "para enviar"
+const SEARCH_FIELDS = `${CLIENT_FIELDS} direccion`;
 const MIN_SEARCH_LENGTH = 2;
 const SEARCH_LIMIT = 10;
 // Clients created at the store may not open the mail the same day
@@ -20,7 +22,7 @@ const isActiveClient = (user) => CLIENT_ROLES.includes(user.role) && user.isActi
 const minimal = ({ _id, name, phone, role }) => ({ _id, name, phone, role });
 
 const clienteService = {
-  /** Active clients whose name, email or phone matches the text (at most 10) */
+  /** Active clients whose name, email or phone matches the text (at most 10), with their address if any */
   async search(text) {
     const q = typeof text === 'string' ? text.trim() : '';
     if (q.length < MIN_SEARCH_LENGTH) return [];
@@ -32,7 +34,7 @@ const clienteService = {
     if (digits.length >= 4) or.push({ phone: { $regex: digits } });
 
     return User.find({ ...activeClientFilter(), $or: or })
-      .select(CLIENT_FIELDS)
+      .select(SEARCH_FIELDS)
       .sort({ name: 1 })
       .limit(SEARCH_LIMIT)
       .lean();

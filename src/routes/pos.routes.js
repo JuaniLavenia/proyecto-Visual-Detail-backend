@@ -10,6 +10,12 @@ const pos = require('../controllers/pos.controller');
 const { MEDIOS_PAGO } = require('../models/Venta');
 const { normalizePhone, PHONE_INVALID_MESSAGE } = require('../validators/pedido.validators');
 const { MAX_NAME_LENGTH } = require('../validators/user.validators');
+const {
+  normalizeAddress,
+  isValidShippingCost,
+  ADDRESS_INVALID_MESSAGE,
+  COSTO_ENVIO_MESSAGE,
+} = require('../validators/entrega.validators');
 
 const PIN_PATTERN = /^\d{4,6}$/;
 const PIN_MESSAGE = 'El PIN tiene que tener entre 4 y 6 números';
@@ -111,6 +117,10 @@ const medioPagoField = () =>
     .custom((value) => typeof value === 'string' && MEDIOS_PAGO.includes(value))
     .withMessage(`Medio de pago inválido. Debe ser: ${MEDIOS_PAGO.join(', ')}`);
 
+// Optional manual shipping cost: a real JSON number (a string or array is refused)
+const costoEnvioField = () =>
+  body('costoEnvio').optional().custom(isValidShippingCost).withMessage(COSTO_ENVIO_MESSAGE);
+
 router.get('/pos/productos', authenticateStore, requireSeller, pos.listCatalog);
 
 router.post(
@@ -133,6 +143,14 @@ router.post(
       .optional({ values: 'null' })
       .custom((value) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value))
       .withMessage('Cliente inválido'),
+    // A delivery: only the address is taken from "entrega"; its state is set by the server
+    body('entrega')
+      .optional({ values: 'null' })
+      .custom((value) => value !== null && typeof value === 'object' && normalizeAddress(value.direccion) !== null)
+      .withMessage(ADDRESS_INVALID_MESSAGE)
+      .bail()
+      .customSanitizer((value) => ({ direccion: normalizeAddress(value.direccion) })),
+    costoEnvioField(),
   ],
   requestValidation,
   pos.createSale
@@ -142,14 +160,28 @@ router.post(
 
 router.get('/pos/pedidos', authenticateStore, requireSeller, pos.listWebOrders);
 
-// Only the payment method is read: lines, prices and status come from the order
+// Only the payment method and the optional shipping cost are read: lines,
+// prices, status and the delivery address come from the order
 router.post(
   '/pos/pedidos/:id/cerrar',
   authenticateStore,
   requireSeller,
-  [param('id').isMongoId().withMessage('ID de pedido inválido'), medioPagoField()],
+  [param('id').isMongoId().withMessage('ID de pedido inválido'), medioPagoField(), costoEnvioField()],
   requestValidation,
   pos.closeWebOrder
+);
+
+// ---------- store account + active seller: deliveries ----------
+
+router.get('/pos/envios', authenticateStore, requireSeller, pos.listDeliveries);
+
+router.post(
+  '/pos/envios/:ventaId/entregado',
+  authenticateStore,
+  requireSeller,
+  [param('ventaId').isMongoId().withMessage('ID de venta inválido')],
+  requestValidation,
+  pos.markDelivered
 );
 
 // ---------- store account + active seller: clients ----------
