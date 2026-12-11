@@ -218,7 +218,9 @@ class PedidoService {
    * transaction: Pendiente and Completado hold the stock, Cancelado gives
    * it back, and reopening a cancelled order reserves it again (409
    * OUT_OF_STOCK when it no longer fits). An order from before reservations
-   * (stockReservado false) never gives back stock it did not take.
+   * (stockReservado false) never gives back stock it did not take. An order
+   * closed at the store (`venta` set) refuses any change with 409
+   * ORDER_CLOSED_AT_STORE.
    *
    * @param {string} id
    * @param {'Pendiente'|'Completado'|'Cancelado'} nuevoEstado
@@ -230,6 +232,14 @@ class PedidoService {
       const pedido = await Pedido.findById(id, null, { session }).lean();
       if (!pedido) {
         throw new AppError('Pedido no encontrado', 404, 'PEDIDO_NOT_FOUND');
+      }
+      // Closed at the store: its stock and status belong to that sale now
+      if (pedido.venta) {
+        throw new AppError(
+          'Este pedido se cerró en el local con una venta y ya no se puede cambiar',
+          409,
+          'ORDER_CLOSED_AT_STORE'
+        );
       }
       if (onlyIfPending && pedido.estado !== 'Pendiente') {
         throw new AppError('No se puede cancelar un pedido que no está pendiente', 400, 'INVALID_STATE');

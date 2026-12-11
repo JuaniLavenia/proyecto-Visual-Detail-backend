@@ -504,3 +504,95 @@ test('POST /api/pos/ventas forwards an optional clienteId and refuses an invalid
   assert.equal(res.status, 201);
   assert.equal(create.calls[0][0].clienteId, USER_ID);
 });
+
+test('POST /api/pos/ventas refuses a clienteId that is not a single id (an array would be cast to $in)', async () => {
+  stubActiveSeller();
+  const create = stub(ventaService, 'create', spy({}));
+
+  for (const clienteId of [[USER_ID], [USER_ID, ADMIN_ID], { $ne: null }, 12]) {
+    const res = await send('post', '/api/pos/ventas', {
+      ...asSeller(),
+      body: { lineas: [{ productId: VENDEDOR_ID, cantidad: 1 }], medioPago: 'efectivo', clienteId },
+    });
+    assert.equal(res.status, 400, JSON.stringify(clienteId));
+  }
+  assert.equal(create.calls.length, 0);
+});
+
+// ---------- web orders in the sales mode (U6) ----------
+
+const ORDER_ID = '64b7f0c2a1b2c3d4e5f60c01';
+
+for (const route of [
+  { method: 'get', path: '/api/pos/pedidos' },
+  { method: 'post', path: `/api/pos/pedidos/${ORDER_ID}/cerrar`, body: { medioPago: 'efectivo' } },
+]) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+
+  test(`${label} refuses a customer with 403 STORE_ACCOUNT_REQUIRED`, async () => {
+    const res = await send(route.method, route.path, { token: accessTokenFor(USER_ID), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
+  });
+
+  test(`${label} refuses an admin with 403 STORE_ACCOUNT_REQUIRED`, async () => {
+    const res = await send(route.method, route.path, { token: accessTokenFor(ADMIN_ID), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
+  });
+
+  test(`${label} needs an active seller (403 SELLER_REQUIRED)`, async () => {
+    const res = await send(route.method, route.path, { token: storeToken(), body: route.body });
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'SELLER_REQUIRED');
+  });
+}
+
+test('GET /api/pos/pedidos lists the web orders for the session store', async () => {
+  stubActiveSeller();
+  const orders = [{ _id: ORDER_ID, numeroPedido: 42, total: 3600 }];
+  const list = stub(ventaService, 'listWebOrders', spy(orders));
+
+  const res = await send('get', '/api/pos/pedidos', asSeller());
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, orders);
+  assert.equal(String(list.calls[0][0]._id), SUCURSAL_ID);
+});
+
+test('POST /api/pos/pedidos/:id/cerrar validates the order id and the payment method', async () => {
+  stubActiveSeller();
+  const closeOrder = stub(ventaService, 'closeWebOrder', spy({}));
+
+  for (const [path, body] of [
+    ['/api/pos/pedidos/abc/cerrar', { medioPago: 'efectivo' }],
+    [`/api/pos/pedidos/${ORDER_ID}/cerrar`, {}],
+    [`/api/pos/pedidos/${ORDER_ID}/cerrar`, { medioPago: 'cheque' }],
+    [`/api/pos/pedidos/${ORDER_ID}/cerrar`, { medioPago: ['efectivo'] }],
+  ]) {
+    const res = await send('post', path, { ...asSeller(), body });
+    assert.equal(res.status, 400, `${path} ${JSON.stringify(body)}`);
+  }
+  assert.equal(closeOrder.calls.length, 0);
+});
+
+test('POST /api/pos/pedidos/:id/cerrar closes the order for the session store and seller', async () => {
+  stubActiveSeller();
+  const sale = { _id: 'v1', numeroVenta: 9, pedidoOrigen: ORDER_ID, total: 3600 };
+  const closeOrder = stub(ventaService, 'closeWebOrder', spy(sale));
+
+  const res = await send('post', `/api/pos/pedidos/${ORDER_ID}/cerrar`, {
+    ...asSeller(),
+    body: { medioPago: 'debito', estado: 'Cancelado', total: 1 },
+  });
+
+  assert.equal(res.status, 201);
+  assert.equal(res.body.message, 'Pedido cerrado');
+  assert.deepEqual(res.body.data, sale);
+  const [args] = closeOrder.calls[0];
+  assert.deepEqual(Object.keys(args).sort(), ['medioPago', 'pedidoId', 'sucursal', 'vendedor']);
+  assert.equal(String(args.sucursal._id), SUCURSAL_ID);
+  assert.deepEqual(args.vendedor, { _id: VENDEDOR_ID, nombre: 'Carlos' });
+  assert.equal(args.pedidoId, ORDER_ID);
+  assert.equal(args.medioPago, 'debito');
+});

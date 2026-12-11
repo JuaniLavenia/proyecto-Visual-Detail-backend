@@ -347,3 +347,35 @@ test('a status change that loses a write conflict is re-read and applied again',
   assert.equal(inventory.length, 2, 'the release runs again in the new transaction');
   assert.deepEqual(session.events, ['start', 'abort', 'end', 'start', 'commit', 'end']);
 });
+
+test('an order closed at the store keeps its status and stock: any change answers 409 ORDER_CLOSED_AT_STORE', async () => {
+  for (const nuevoEstado of ['Cancelado', 'Pendiente', 'Completado']) {
+    const session = fakeSession();
+    const inventory = spyInventory();
+    const writes = stubOrder({ estado: 'Completado', stockReservado: true, venta: '64b7f0c2a1b2c3d4e5f60d01' });
+
+    await assert.rejects(pedidoService.changeStatus(ORDER_ID, nuevoEstado), {
+      statusCode: 409,
+      code: 'ORDER_CLOSED_AT_STORE',
+      message: 'Este pedido se cerró en el local con una venta y ya no se puede cambiar',
+    });
+    assert.deepEqual(inventory, []);
+    assert.equal(lastWrite(writes), undefined);
+    assert.deepEqual(session.events, ['start', 'abort', 'end']);
+    restorers.splice(0).reverse().forEach((restore) => restore());
+  }
+});
+
+test('the owner cancelling an order closed at the store gets 409 ORDER_CLOSED_AT_STORE and no stock moves', async () => {
+  const session = fakeSession();
+  const inventory = spyInventory();
+  const writes = stubOrder({ estado: 'Completado', stockReservado: true, venta: '64b7f0c2a1b2c3d4e5f60d01' });
+
+  await assert.rejects(pedidoService.changeStatus(ORDER_ID, 'Cancelado', { onlyIfPending: true }), {
+    statusCode: 409,
+    code: 'ORDER_CLOSED_AT_STORE',
+  });
+  assert.deepEqual(inventory, []);
+  assert.equal(lastWrite(writes), undefined);
+  assert.deepEqual(session.events, ['start', 'abort', 'end']);
+});

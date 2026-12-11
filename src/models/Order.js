@@ -50,6 +50,13 @@ const pedidoSchema = new Schema({
     type: Boolean,
     default: false,
   },
+  // The store sale that closed this order (sales mode). From then on the
+  // order and its stock belong to that sale, so its status no longer changes.
+  venta: {
+    type: Schema.Types.ObjectId,
+    ref: "Venta",
+    default: null,
+  },
 }, { timestamps: true });
 
 // Atomic numbering (counter + $inc): concurrent orders never share a number
