@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.10.0...v1.11.0) (2026-12-11)
+
+
+### Features
+
+* **pos:** cerrar pedidos web desde el modo venta ([#48](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/48)) ([9aa2d91](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/9aa2d91ac75a431c83736b27b0a5097a11acd28f))
+
 ## [1.10.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.9.0...v1.10.0) (2026-12-10)
 
 
