@@ -104,6 +104,13 @@ router.get('/pos/sesion', authenticateStore, requireSeller, pos.getSession);
 const MAX_SALE_LINES = 100;
 const MAX_LINE_QUANTITY = 999;
 
+// A single string: express-validator checks every item of an array, so
+// ['efectivo'] would pass isIn alone
+const medioPagoField = () =>
+  body('medioPago')
+    .custom((value) => typeof value === 'string' && MEDIOS_PAGO.includes(value))
+    .withMessage(`Medio de pago inválido. Debe ser: ${MEDIOS_PAGO.join(', ')}`);
+
 router.get('/pos/productos', authenticateStore, requireSeller, pos.listCatalog);
 
 router.post(
@@ -119,14 +126,30 @@ router.post(
     body('lineas.*.cantidad')
       .custom((value) => Number.isInteger(value) && value >= 1 && value <= MAX_LINE_QUANTITY)
       .withMessage(`La cantidad tiene que ser un número entero entre 1 y ${MAX_LINE_QUANTITY}`),
-    body('medioPago')
-      .isIn(MEDIOS_PAGO)
-      .withMessage(`Medio de pago inválido. Debe ser: ${MEDIOS_PAGO.join(', ')}`),
-    // Without client the sale is for consumidor final
-    body('clienteId').optional({ values: 'null' }).isMongoId().withMessage('Cliente inválido'),
+    medioPagoField(),
+    // Without client the sale is for consumidor final. A single id only: an
+    // array passes isMongoId item by item and Mongoose would cast it to $in
+    body('clienteId')
+      .optional({ values: 'null' })
+      .custom((value) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value))
+      .withMessage('Cliente inválido'),
   ],
   requestValidation,
   pos.createSale
+);
+
+// ---------- store account + active seller: web orders ----------
+
+router.get('/pos/pedidos', authenticateStore, requireSeller, pos.listWebOrders);
+
+// Only the payment method is read: lines, prices and status come from the order
+router.post(
+  '/pos/pedidos/:id/cerrar',
+  authenticateStore,
+  requireSeller,
+  [param('id').isMongoId().withMessage('ID de pedido inválido'), medioPagoField()],
+  requestValidation,
+  pos.closeWebOrder
 );
 
 // ---------- store account + active seller: clients ----------

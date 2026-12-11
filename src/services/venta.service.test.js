@@ -230,3 +230,177 @@ test('listCatalog returns every product with the stock of the store (0 without a
     { _id: SHAMPOO._id, name: 'Shampoo', price: 800, precioMayorista: undefined, capacity: '1L', stock: 0 },
   ]);
 });
+
+// ---------- web orders closed at the store (U6) ----------
+
+const Pedido = require('../models/Order');
+
+const PEDIDO_ID = '64b7f0c2a1b2c3d4e5f60c01';
+const BRANCH = { _id: '64b7f0c2a1b2c3d4e5f60802', nombre: 'Sucursal Norte', principal: false };
+const pendingOrder = (overrides = {}) => ({
+  _id: PEDIDO_ID,
+  numeroPedido: 42,
+  usuario: { _id: MINORISTA._id, name: 'Caro' },
+  telefono: '+5493815551234',
+  productos: [
+    { producto: CERA._id, nombre: 'Cera', cantidad: 2, precio: 1400 },
+    { producto: SHAMPOO._id, nombre: 'Shampoo', cantidad: 1, precio: 800 },
+  ],
+  total: 3600,
+  estado: 'Pendiente',
+  stockReservado: true,
+  venta: null,
+  createdAt: new Date('2026-12-08T10:00:00Z'),
+  ...overrides,
+});
+
+// Mongoose-like query chain: populate/select/sort/limit/session return it, lean resolves
+const query = (value, seen = {}) => {
+  const chain = {
+    populate: (...args) => ((seen.populate = args), chain),
+    select: (...args) => ((seen.select = args), chain),
+    sort: (...args) => ((seen.sort = args), chain),
+    limit: (...args) => ((seen.limit = args), chain),
+    lean: async () => value,
+  };
+  return chain;
+};
+
+/** Stubs the order reads/update, the counter and Venta.create for closeWebOrder */
+const setupClose = ({ order = pendingOrder(), updated = true, number = 9 } = {}) => {
+  const calls = { updates: [], created: [], counter: 0, sell: 0 };
+  stub(Pedido, 'findById', () => query(order));
+  stub(Pedido, 'findOneAndUpdate', (filter, update, options) => {
+    calls.updates.push([filter, update, options]);
+    return query(updated ? { ...order, ...update.$set } : null);
+  });
+  stub(Counter, 'findOneAndUpdate', () => {
+    calls.counter += 1;
+    return lean({ _id: 'numeroVenta', seq: number });
+  });
+  stub(inventoryService, 'sellStock', async () => {
+    calls.sell += 1;
+    return [];
+  });
+  stub(inventoryService, 'reserveMainStock', async () => assert.fail('a closed order never takes stock again'));
+  stub(Venta, 'create', async (docs, options) => {
+    calls.created.push([docs, options]);
+    return docs.map((doc) => ({ toObject: () => ({ ...doc }) }));
+  });
+  const session = fakeSession();
+  return { calls, session };
+};
+
+const close = (overrides = {}) =>
+  ventaService.closeWebOrder({ sucursal: STORE, vendedor: SELLER, pedidoId: PEDIDO_ID, medioPago: 'transferencia', ...overrides });
+
+test('listWebOrders returns the pending orders that hold stock, oldest first, with client, phone, lines and date', async () => {
+  const seen = {};
+  const filters = [];
+  stub(Pedido, 'find', (filter) => {
+    filters.push(filter);
+    return query([pendingOrder()], seen);
+  });
+
+  const list = await ventaService.listWebOrders(STORE);
+
+  assert.deepEqual(filters, [{ estado: 'Pendiente', stockReservado: true }]);
+  assert.deepEqual(seen.sort, [{ _id: 1 }]);
+  assert.deepEqual(seen.populate, ['usuario', 'name']);
+  assert.deepEqual(list, [
+    {
+      _id: PEDIDO_ID,
+      numeroPedido: 42,
+      fecha: new Date('2026-12-08T10:00:00Z'),
+      clienteNombre: 'Caro',
+      telefono: '+5493815551234',
+      productos: [
+        { nombre: 'Cera', cantidad: 2, precio: 1400 },
+        { nombre: 'Shampoo', cantidad: 1, precio: 800 },
+      ],
+      total: 3600,
+    },
+  ]);
+});
+
+test('listWebOrders is empty for a store that is not the main one (web orders hold stock there)', async () => {
+  stub(Pedido, 'find', () => assert.fail('only the main store sees web orders'));
+
+  assert.deepEqual(await ventaService.listWebOrders(BRANCH), []);
+});
+
+test('closeWebOrder completes the order and records a linked sale at the order prices, without moving stock', async () => {
+  const { calls, session } = setupClose();
+
+  const venta = await close();
+
+  const [[filter, update, options]] = calls.updates;
+  assert.deepEqual(filter, { _id: PEDIDO_ID, estado: 'Pendiente', stockReservado: true, venta: null });
+  assert.equal(update.$set.estado, 'Completado');
+  assert.equal(options.session, session);
+  const [[[doc], createOptions]] = calls.created;
+  assert.equal(createOptions.session, session);
+  assert.equal(String(update.$set.venta), String(doc._id));
+  assert.equal(doc.numeroVenta, 9);
+  assert.equal(doc.pedidoOrigen, PEDIDO_ID);
+  assert.equal(doc.sucursal, STORE._id);
+  assert.equal(doc.vendedor, SELLER._id);
+  assert.equal(doc.vendedorNombre, 'Carlos');
+  assert.equal(doc.cliente, MINORISTA._id);
+  assert.equal(doc.clienteNombre, 'Caro');
+  assert.equal(doc.medioPago, 'transferencia');
+  assert.deepEqual(doc.lineas, [
+    { producto: CERA._id, nombre: 'Cera', precioUnitario: 1400, cantidad: 2, subtotal: 2800 },
+    { producto: SHAMPOO._id, nombre: 'Shampoo', precioUnitario: 800, cantidad: 1, subtotal: 800 },
+  ]);
+  assert.equal(doc.total, 3600);
+  assert.equal(venta.pedidoOrigen, PEDIDO_ID);
+  assert.equal(calls.sell, 0);
+  assert.deepEqual(session.events, ['start', 'commit', 'end']);
+});
+
+test('closeWebOrder of an unknown order answers 404 before taking a sale number', async () => {
+  const { calls } = setupClose({ order: null });
+
+  await assert.rejects(close(), { statusCode: 404, code: 'PEDIDO_NOT_FOUND' });
+  assert.equal(calls.counter, 0);
+});
+
+test('closeWebOrder refuses an order that is no longer pending or was already closed, before taking a number', async () => {
+  for (const order of [
+    pendingOrder({ estado: 'Completado' }),
+    pendingOrder({ estado: 'Cancelado', stockReservado: false }),
+    pendingOrder({ venta: '64b7f0c2a1b2c3d4e5f60d01' }),
+  ]) {
+    const { calls } = setupClose({ order });
+    await assert.rejects(close(), { statusCode: 409, code: 'ORDER_NOT_PENDING', message: 'Este pedido ya no está pendiente. Recargá la lista' });
+    assert.equal(calls.counter, 0);
+    restorers.splice(0).reverse().forEach((restore) => restore());
+  }
+});
+
+test('closeWebOrder refuses a pending order from before stock reservations (nothing to consume)', async () => {
+  const { calls } = setupClose({ order: pendingOrder({ stockReservado: false }) });
+
+  await assert.rejects(close(), {
+    statusCode: 409,
+    code: 'ORDER_NOT_CLOSABLE',
+    message: 'Este pedido es anterior a las reservas de stock: cerralo desde el panel de administración',
+  });
+  assert.equal(calls.counter, 0);
+});
+
+test('closeWebOrder loses a race (closed or cancelled meanwhile) with 409 ORDER_CHANGED and saves no sale', async () => {
+  const { calls, session } = setupClose({ updated: false });
+
+  await assert.rejects(close(), { statusCode: 409, code: 'ORDER_CHANGED' });
+  assert.equal(calls.created.length, 0);
+  assert.deepEqual(session.events, ['start', 'abort', 'end']);
+});
+
+test('closeWebOrder is refused at a store that is not the main one', async () => {
+  const { calls } = setupClose();
+
+  await assert.rejects(close({ sucursal: BRANCH }), { statusCode: 404, code: 'PEDIDO_NOT_FOUND' });
+  assert.equal(calls.updates.length, 0);
+});

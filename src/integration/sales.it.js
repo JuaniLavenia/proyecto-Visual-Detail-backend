@@ -155,3 +155,91 @@ test('a sale to a mayorista client is priced at the wholesale price and keeps th
   assert.equal(String(venta.cliente), String(taller._id));
   assert.equal(venta.clienteNombre, 'Taller');
 });
+
+// ---------- web orders closed at the store (U6) ----------
+
+const webOrder = async (producto, cantidad = 1) =>
+  pedidoService.createForUser(
+    { _id: new Types.ObjectId(), phone: '+5491145678901', role: 'minorista' },
+    { productos: [{ productId: producto._id, cantidad }] }
+  );
+
+test('closing a web order at the store consumes its reservation: no stock moves and a linked sale is saved', async () => {
+  const cera = await productWithStock(5);
+  const pedido = await webOrder(cera, 2);
+
+  assert.deepEqual((await ventaService.listWebOrders(store)).map((o) => String(o._id)), [String(pedido._id)]);
+  const venta = await ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: pedido._id, medioPago: 'transferencia' });
+
+  const state = await stockOf(cera._id);
+  assert.equal(state.cantidad, 3);
+  assert.equal(state.mirror, 3);
+  assert.deepEqual(state.movements.map((m) => m.tipo), ['reserva']);
+  const closed = await Pedido.findById(pedido._id).lean();
+  assert.equal(closed.estado, 'Completado');
+  assert.equal(String(closed.venta), String(venta._id));
+  assert.equal(String(venta.pedidoOrigen), String(pedido._id));
+  assert.equal(venta.total, pedido.total);
+  assert.deepEqual(await ventaService.listWebOrders(store), []);
+
+  // The admin can no longer move it (that would give the stock back under a sale)
+  await assert.rejects(pedidoService.changeStatus(pedido._id, 'Cancelado'), { code: 'ORDER_CLOSED_AT_STORE' });
+  assert.equal((await stockOf(cera._id)).cantidad, 3);
+});
+
+test('two closes of the same web order at once: exactly one sale, the reservation consumed once', async () => {
+  const cera = await productWithStock(5);
+  const pedido = await webOrder(cera, 1);
+  const closeIt = () => ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: pedido._id, medioPago: 'efectivo' });
+
+  const results = await Promise.allSettled([closeIt(), closeIt(), closeIt()]);
+
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  for (const { reason } of results.filter((r) => r.status === 'rejected')) {
+    assert.ok(['ORDER_CHANGED', 'ORDER_NOT_PENDING'].includes(reason.code) || isTransientTransactionError(reason), String(reason.code));
+  }
+  assert.equal(await Venta.countDocuments({ pedidoOrigen: pedido._id }), 1);
+  assert.equal((await stockOf(cera._id)).cantidad, 4);
+});
+
+test('a close racing an admin cancel: one wins, and the stock matches the winner', async () => {
+  const cera = await productWithStock(5);
+  const pedido = await webOrder(cera, 2);
+
+  const [closeResult, cancelResult] = await Promise.allSettled([
+    ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: pedido._id, medioPago: 'efectivo' }),
+    pedidoService.changeStatus(pedido._id, 'Cancelado'),
+  ]);
+
+  const final = await Pedido.findById(pedido._id).lean();
+  const sales = await Venta.countDocuments({ pedidoOrigen: pedido._id });
+  const { cantidad } = await stockOf(cera._id);
+  if (final.estado === 'Completado') {
+    assert.equal(closeResult.status, 'fulfilled');
+    assert.equal(cancelResult.status, 'rejected');
+    assert.equal(sales, 1);
+    assert.equal(cantidad, 3);
+  } else {
+    assert.equal(final.estado, 'Cancelado');
+    assert.equal(cancelResult.status, 'fulfilled');
+    assert.equal(closeResult.status, 'rejected');
+    assert.equal(sales, 0);
+    assert.equal(cantidad, 5);
+  }
+});
+
+test('a pending order from before reservations is not listed and cannot be closed at the store', async () => {
+  const cera = await productWithStock(5);
+  const legacy = await Pedido.create({
+    usuario: new Types.ObjectId(),
+    productos: [{ producto: cera._id, nombre: cera.name, cantidad: 1, precio: 1500 }],
+    total: 1500,
+  });
+
+  assert.deepEqual(await ventaService.listWebOrders(store), []);
+  await assert.rejects(
+    ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: legacy._id, medioPago: 'efectivo' }),
+    { code: 'ORDER_NOT_CLOSABLE' }
+  );
+  assert.equal(await Venta.countDocuments(), 0);
+});

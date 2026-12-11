@@ -39,11 +39,19 @@ const ventaSchema = new Schema(
     },
     total: { type: Number, required: true, min: 0 },
     medioPago: { type: String, enum: MEDIOS_PAGO, required: true },
+    // The web order this sale closed (its stock was already reserved); null
+    // for a sale made at the counter
+    pedidoOrigen: { type: Schema.Types.ObjectId, ref: 'Pedido', default: null },
   },
   { timestamps: true }
 );
 
 ventaSchema.index({ sucursal: 1, createdAt: -1 });
+// A web order is closed by one sale at most
+ventaSchema.index(
+  { pedidoOrigen: 1 },
+  { unique: true, partialFilterExpression: { pedidoOrigen: { $type: 'objectId' } } }
+);
 
 const Venta = model('Venta', ventaSchema);
 Venta.MEDIOS_PAGO = MEDIOS_PAGO;

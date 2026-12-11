@@ -1,4 +1,6 @@
+const { Types } = require('mongoose');
 const Venta = require('../models/Venta');
+const Pedido = require('../models/Order');
 const Producto = require('../models/Product');
 const Inventario = require('../models/Inventario');
 const Counter = require('../models/Counter');
@@ -22,6 +24,29 @@ const nextSaleNumber = async () => {
     { upsert: true, new: true }
   ).lean();
   return counter.seq;
+};
+
+// Web orders listed in the sales mode at most (oldest first)
+const MAX_WEB_ORDERS = 100;
+
+const orderNotFound = () => new AppError('Pedido no encontrado', 404, 'PEDIDO_NOT_FOUND');
+
+/**
+ * Why a web order cannot be closed at the store, or null when it can. Only
+ * a pending order that holds its reservation and has no sale yet qualifies.
+ */
+const closeRefusal = (pedido) => {
+  if (pedido.estado !== 'Pendiente' || pedido.venta) {
+    return new AppError('Este pedido ya no está pendiente. Recargá la lista', 409, 'ORDER_NOT_PENDING');
+  }
+  if (!pedido.stockReservado) {
+    return new AppError(
+      'Este pedido es anterior a las reservas de stock: cerralo desde el panel de administración',
+      409,
+      'ORDER_NOT_CLOSABLE'
+    );
+  }
+  return null;
 };
 
 /** One line per product, quantities added up, in first-seen order */
@@ -92,6 +117,97 @@ const ventaService = {
               lineas: detalle,
               total,
               medioPago,
+            },
+          ],
+          { session }
+        );
+        return created;
+      },
+      STOCK_TRANSACTION_RETRY
+    );
+    return venta.toObject();
+  },
+
+  /**
+   * Pending web orders to hand over at the store, oldest first. Web orders
+   * reserve stock at the main store, so only the main store sees them.
+   * Orders from before reservations are left to the admin.
+   *
+   * @param {object} sucursal - the account's Sucursal document
+   */
+  async listWebOrders(sucursal) {
+    if (sucursal.principal !== true) return [];
+    const pedidos = await Pedido.find({ estado: 'Pendiente', stockReservado: true })
+      .select('numeroPedido usuario telefono productos total createdAt')
+      .populate('usuario', 'name')
+      .sort({ _id: 1 })
+      .limit(MAX_WEB_ORDERS)
+      .lean();
+    return pedidos.map((pedido) => ({
+      _id: pedido._id,
+      numeroPedido: pedido.numeroPedido,
+      fecha: pedido.createdAt,
+      clienteNombre: pedido.usuario?.name ?? null,
+      telefono: pedido.telefono ?? null,
+      productos: pedido.productos.map(({ nombre, cantidad, precio }) => ({ nombre, cantidad, precio })),
+      total: pedido.total,
+    }));
+  },
+
+  /**
+   * Closes a pending web order at the store: the order becomes Completado
+   * and a sale linked by `pedidoOrigen` records the payment, in one
+   * transaction. The sale keeps the order's prices and CONSUMES its
+   * reservation: no stock moves, it was taken when the order was placed.
+   * The guarded update makes a concurrent close or cancel lose with 409
+   * ORDER_CHANGED, so a reservation is consumed exactly once.
+   *
+   * @param {{sucursal: object, vendedor: {_id, nombre}, pedidoId: string, medioPago: string}} close
+   */
+  async closeWebOrder({ sucursal, vendedor, pedidoId, medioPago }) {
+    if (sucursal.principal !== true) throw orderNotFound();
+
+    // Checked before taking a sale number, so a refused close leaves no gap
+    const pedido = await Pedido.findById(pedidoId).populate('usuario', 'name').lean();
+    if (!pedido) throw orderNotFound();
+    const refusal = closeRefusal(pedido);
+    if (refusal) throw refusal;
+
+    const lineas = pedido.productos.map(({ producto, nombre, precio, cantidad }) => ({
+      producto,
+      nombre,
+      precioUnitario: precio,
+      cantidad,
+      subtotal: precio * cantidad,
+    }));
+    const numeroVenta = await nextSaleNumber();
+
+    const venta = await withTransaction(
+      Venta,
+      async (session) => {
+        const ventaId = new Types.ObjectId();
+        const closed = await Pedido.findOneAndUpdate(
+          { _id: pedido._id, estado: 'Pendiente', stockReservado: true, venta: null },
+          { $set: { estado: 'Completado', venta: ventaId } },
+          { new: true, session }
+        ).lean();
+        if (!closed) {
+          throw new AppError('El pedido cambió mientras se cerraba. Recargá la lista', 409, 'ORDER_CHANGED');
+        }
+        const [created] = await Venta.create(
+          [
+            {
+              _id: ventaId,
+              numeroVenta,
+              sucursal: sucursal._id,
+              vendedor: vendedor._id,
+              vendedorNombre: vendedor.nombre,
+              cliente: pedido.usuario?._id ?? null,
+              clienteNombre: pedido.usuario?.name ?? null,
+              lineas,
+              total: pedido.total,
+              medioPago,
+              pedidoOrigen: pedido._id,
             },
           ],
           { session }

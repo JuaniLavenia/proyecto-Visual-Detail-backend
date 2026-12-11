@@ -72,6 +72,22 @@ const getSale = asyncHandler(async (req, res) => {
   res.json(success(await ventaService.findForStore(req.params.id, req.sucursal._id)));
 });
 
+// ---------- web orders (store account + active seller) ----------
+
+const listWebOrders = asyncHandler(async (req, res) => {
+  res.json(success(await ventaService.listWebOrders(req.sucursal)));
+});
+
+const closeWebOrder = asyncHandler(async (req, res) => {
+  const venta = await ventaService.closeWebOrder({
+    sucursal: req.sucursal,
+    vendedor: req.vendedor,
+    pedidoId: req.params.id,
+    medioPago: req.body.medioPago,
+  });
+  res.status(201).json(success(venta, 'Pedido cerrado'));
+});
+
 // ---------- clients (store account + active seller) ----------
 
 const searchClients = asyncHandler(async (req, res) => {
@@ -93,6 +109,8 @@ module.exports = {
   listCatalog,
   createSale,
   getSale,
+  listWebOrders,
+  closeWebOrder,
   listStores,
   listSellers,
   createSeller,
