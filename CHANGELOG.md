@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.14.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.13.0...v1.14.0) (2026-12-14)
+
+
+### Features
+
+* **pos:** el admin cierra pedidos y marca envíos como su vendedor ([#54](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/54)) ([a064309](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/a0643094c93d80de7617bfd56bceaf346d998a36))
+
 ## [1.13.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.12.0...v1.13.0) (2026-12-14)
 
 
