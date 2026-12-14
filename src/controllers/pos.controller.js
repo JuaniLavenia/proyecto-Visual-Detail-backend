@@ -31,6 +31,16 @@ const updateSeller = asyncHandler(async (req, res) => {
   res.json(success(vendedor, 'Vendedor actualizado'));
 });
 
+const linkSellerToMe = asyncHandler(async (req, res) => {
+  const vendedor = await vendedorService.linkToUser(req.params.id, req.user._id);
+  res.json(success(vendedor, `Ahora sos ${vendedor.nombre} en el admin`));
+});
+
+const unlinkSellerFromMe = asyncHandler(async (req, res) => {
+  const vendedor = await vendedorService.unlinkFromUser(req.params.id, req.user._id);
+  res.json(success(vendedor, 'Vendedor desvinculado'));
+});
+
 // ---------- store account (sales mode) ----------
 
 const listStoreSellers = asyncHandler(async (req, res) => {
@@ -142,6 +152,8 @@ module.exports = {
   listSellers,
   createSeller,
   updateSeller,
+  linkSellerToMe,
+  unlinkSellerFromMe,
   listStoreSellers,
   selectSeller,
   getSession,

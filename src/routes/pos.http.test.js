@@ -219,6 +219,8 @@ const ADMIN_SELLER_ROUTES = [
   { method: 'patch', path: `/api/vendedores/${VENDEDOR_ID}`, body: { activo: false } },
   { method: 'get', path: '/api/sucursales' },
   { method: 'get', path: '/api/ventas/resumen' },
+  { method: 'put', path: `/api/vendedores/${VENDEDOR_ID}/soy-yo` },
+  { method: 'delete', path: `/api/vendedores/${VENDEDOR_ID}/soy-yo` },
 ];
 
 for (const route of ADMIN_SELLER_ROUTES) {
@@ -792,4 +794,162 @@ test('POST /api/pos/envios/:ventaId/entregado passes the 409 of a delivery alrea
 
   assert.equal(res.status, 409);
   assert.equal(res.body.error.code, 'DELIVERY_ALREADY_DONE');
+});
+
+// ---------- admin: "Soy yo" and acting as the linked seller (U7b) ----------
+
+test('PUT /api/vendedores/:id/soy-yo links the seller to the admin making the call, never to a user from the body', async () => {
+  const link = stub(vendedorService, 'linkToUser', spy({ _id: VENDEDOR_ID, nombre: 'Juani', usuario: ADMIN_ID }));
+
+  const bad = await send('put', '/api/vendedores/abc/soy-yo', { token: accessTokenFor(ADMIN_ID) });
+  assert.equal(bad.status, 400);
+  assert.equal(link.calls.length, 0);
+
+  const res = await send('put', `/api/vendedores/${VENDEDOR_ID}/soy-yo`, {
+    token: accessTokenFor(ADMIN_ID),
+    body: { usuario: USER_ID },
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.usuario, ADMIN_ID);
+  assert.deepEqual(link.calls[0].map(String), [VENDEDOR_ID, ADMIN_ID]);
+});
+
+test('PUT /api/vendedores/:id/soy-yo passes a 409 for a seller linked to another user through', async () => {
+  stub(vendedorService, 'linkToUser', async () => {
+    throw new DeliveryError('Este vendedor ya está vinculado a otro usuario', 409, 'SELLER_ALREADY_LINKED');
+  });
+
+  const res = await send('put', `/api/vendedores/${VENDEDOR_ID}/soy-yo`, { token: accessTokenFor(ADMIN_ID) });
+
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error.code, 'SELLER_ALREADY_LINKED');
+});
+
+test('DELETE /api/vendedores/:id/soy-yo unlinks it for the admin making the call', async () => {
+  const unlink = stub(vendedorService, 'unlinkFromUser', spy({ _id: VENDEDOR_ID, usuario: null }));
+
+  const res = await send('delete', `/api/vendedores/${VENDEDOR_ID}/soy-yo`, { token: accessTokenFor(ADMIN_ID) });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(unlink.calls[0].map(String), [VENDEDOR_ID, ADMIN_ID]);
+});
+
+const MAIN_STORE = { _id: SUCURSAL_ID, nombre: 'Local principal', principal: true, activa: true };
+const ADMIN_POS_ROUTES = [
+  { method: 'get', path: '/api/pos-admin/pedidos' },
+  { method: 'post', path: `/api/pos-admin/pedidos/${ORDER_ID}/cerrar`, body: { medioPago: 'efectivo' } },
+  { method: 'get', path: '/api/pos-admin/envios' },
+  { method: 'post', path: `/api/pos-admin/envios/${DELIVERY_ID}/entregado` },
+];
+
+const stubAdminSeller = (vendedor = { _id: VENDEDOR_ID, nombre: 'Juani' }, store = MAIN_STORE) => {
+  const linked = stub(vendedorService, 'findLinkedActive', spy(vendedor));
+  const storeFilters = [];
+  stub(Sucursal, 'findOne', (filter) => {
+    storeFilters.push(filter);
+    return { lean: async () => store };
+  });
+  return { linked, storeFilters };
+};
+
+const asAdmin = (extra = {}) => ({ token: accessTokenFor(ADMIN_ID), ...extra });
+
+for (const route of ADMIN_POS_ROUTES) {
+  const label = `${route.method.toUpperCase()} ${route.path}`;
+
+  for (const [who, options, code] of [
+    ['customer', () => ({ token: accessTokenFor(USER_ID) }), 'ADMIN_REQUIRED'],
+    ['store account with an active seller', () => asSeller(), 'STORE_ACCOUNT_RESTRICTED'],
+  ]) {
+    test(`${label} refuses a ${who} with 403 ${code}`, async () => {
+      stubActiveSeller();
+      const res = await send(route.method, route.path, { ...options(), body: route.body });
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, code);
+    });
+  }
+
+  test(`${label} refuses an admin with no linked active seller (403 ADMIN_SELLER_REQUIRED)`, async () => {
+    stubAdminSeller(null);
+    const res = await send(route.method, route.path, asAdmin({ body: route.body }));
+    assert.equal(res.status, 403);
+    assert.equal(res.body.error.code, 'ADMIN_SELLER_REQUIRED');
+    assert.equal(res.body.error.message, 'Elegí qué vendedor sos en Vendedores para cerrar pedidos y marcar entregas');
+  });
+
+  test(`${label} refuses when the main store is missing or inactive (403 STORE_INACTIVE)`, async () => {
+    for (const store of [null, { ...MAIN_STORE, activa: false }]) {
+      stubAdminSeller(undefined, store);
+      const res = await send(route.method, route.path, asAdmin({ body: route.body }));
+      assert.equal(res.status, 403);
+      assert.equal(res.body.error.code, 'STORE_INACTIVE');
+    }
+  });
+}
+
+test('GET /api/pos-admin/pedidos lists the web orders of the main store, for the linked seller', async () => {
+  const { linked, storeFilters } = stubAdminSeller();
+  const list = stub(ventaService, 'listWebOrders', spy([{ _id: ORDER_ID }]));
+
+  const res = await send('get', '/api/pos-admin/pedidos', asAdmin());
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, [{ _id: ORDER_ID }]);
+  assert.equal(String(linked.calls[0][0]), ADMIN_ID);
+  assert.deepEqual(storeFilters, [{ principal: true }]);
+  assert.equal(String(list.calls[0][0]._id), SUCURSAL_ID);
+});
+
+test('POST /api/pos-admin/pedidos/:id/cerrar closes the order as the linked seller, with the same validation as the store', async () => {
+  stubAdminSeller();
+  const close = stub(ventaService, 'closeWebOrder', spy({ _id: 'v1' }));
+  const path = `/api/pos-admin/pedidos/${ORDER_ID}/cerrar`;
+
+  for (const [p, body] of [
+    ['/api/pos-admin/pedidos/abc/cerrar', { medioPago: 'efectivo' }],
+    [path, { medioPago: 'bitcoin' }],
+    [path, { medioPago: 'efectivo', costoEnvio: '800' }],
+  ]) {
+    const bad = await send('post', p, asAdmin({ body }));
+    assert.equal(bad.status, 400, JSON.stringify(body));
+  }
+  assert.equal(close.calls.length, 0);
+
+  const res = await send('post', path, asAdmin({ body: { medioPago: 'transferencia', costoEnvio: 800, vendedor: 'otro' } }));
+
+  assert.equal(res.status, 201);
+  const [args] = close.calls[0];
+  assert.deepEqual(Object.keys(args).sort(), ['costoEnvio', 'medioPago', 'pedidoId', 'sucursal', 'vendedor']);
+  assert.deepEqual(args.vendedor, { _id: VENDEDOR_ID, nombre: 'Juani' });
+  assert.equal(String(args.sucursal._id), SUCURSAL_ID);
+  assert.equal(args.pedidoId, ORDER_ID);
+  assert.equal(args.medioPago, 'transferencia');
+  assert.equal(args.costoEnvio, 800);
+});
+
+test('GET /api/pos-admin/envios and POST /api/pos-admin/envios/:ventaId/entregado act on the main store as the linked seller', async () => {
+  stubAdminSeller();
+  const list = stub(ventaService, 'listDeliveries', spy([{ _id: DELIVERY_ID }]));
+  const mark = stub(ventaService, 'markDelivered', spy({ _id: DELIVERY_ID, entrega: { estado: 'entregado' } }));
+
+  const listed = await send('get', '/api/pos-admin/envios', asAdmin());
+  assert.equal(listed.status, 200);
+  assert.equal(String(list.calls[0][0]._id), SUCURSAL_ID);
+
+  const bad = await send('post', '/api/pos-admin/envios/abc/entregado', asAdmin());
+  assert.equal(bad.status, 400);
+
+  const res = await send('post', `/api/pos-admin/envios/${DELIVERY_ID}/entregado`, asAdmin({ body: { entregadoPor: 'otro' } }));
+  assert.equal(res.status, 200);
+  assert.deepEqual(mark.calls[0][0].vendedor, { _id: VENDEDOR_ID, nombre: 'Juani' });
+  assert.equal(String(mark.calls[0][0].sucursal._id), SUCURSAL_ID);
+  assert.equal(mark.calls.length, 1);
+});
+
+test('an admin still cannot use the store routes of the sales mode', async () => {
+  stubAdminSeller();
+  const res = await send('get', '/api/pos/envios', asAdmin());
+  assert.equal(res.status, 403);
+  assert.equal(res.body.error.code, 'STORE_ACCOUNT_REQUIRED');
 });

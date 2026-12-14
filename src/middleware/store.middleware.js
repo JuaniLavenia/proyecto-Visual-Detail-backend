@@ -58,4 +58,32 @@ const requireSeller = async (req, res, next) => {
   }
 };
 
-module.exports = { SELLER_HEADER, authenticateStore, requireSeller };
+/**
+ * After authenticate + isAdmin: the admin acts as the active seller linked
+ * to their user ("Soy yo"), on the main store, where web orders reserve
+ * stock. No PIN: the admin already logged in with a password. 403 (never
+ * 401) when no seller is linked, so the admin session is kept.
+ */
+const requireAdminSeller = async (req, res, next) => {
+  try {
+    const vendedor = await vendedorService.findLinkedActive(req.user._id);
+    if (!vendedor) {
+      throw new AppError(
+        'Elegí qué vendedor sos en Vendedores para cerrar pedidos y marcar entregas',
+        403,
+        'ADMIN_SELLER_REQUIRED'
+      );
+    }
+    const sucursal = await Sucursal.findOne({ principal: true }).lean();
+    if (!sucursal || sucursal.activa === false) {
+      throw new AppError('La sucursal principal no está activa', 403, 'STORE_INACTIVE');
+    }
+    req.vendedor = { _id: vendedor._id, nombre: vendedor.nombre };
+    req.sucursal = sucursal;
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports = { SELLER_HEADER, authenticateStore, requireSeller, requireAdminSeller };

@@ -41,10 +41,19 @@ const vendedorSchema = new Schema(
       type: Date,
       default: null,
     },
+    // The admin user this seller is ("Soy yo"): from the admin, that user
+    // closes orders and marks deliveries as this seller, without a PIN
+    usuario: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
   },
   { timestamps: true }
 );
 
 vendedorSchema.index({ sucursales: 1, activo: 1 });
+// One seller per user at most; sellers without a user are not indexed
+vendedorSchema.index({ usuario: 1 }, { unique: true, partialFilterExpression: { usuario: { $type: 'objectId' } } });
 
 module.exports = model('Vendedor', vendedorSchema);
