@@ -398,3 +398,31 @@ test('a web order from before deliveries (no delivery fields) is listed as a ret
   assert.equal(venta.entrega, null);
   assert.equal(venta.total, pedido.total);
 });
+
+// ---------- daily summary (U8) ----------
+
+const resumenVentasService = require('../services/resumen-ventas.service');
+
+test('the daily summary counts a web order closed at the store once, and only the sales of that Argentina day', async () => {
+  const producto = await productWithStock(10, 1000);
+  const ANA = { _id: new Types.ObjectId(), nombre: 'Ana' };
+  await sell([{ productId: producto._id, cantidad: 2 }], 'efectivo');
+  await ventaService.create({ sucursal: store, vendedor: ANA, lineas: [{ productId: producto._id, cantidad: 1 }], medioPago: 'debito' });
+  const pedido = await webOrder(producto, 3);
+  await ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: pedido._id, medioPago: 'transferencia' });
+  // A sale from the day before (Argentina) must not count
+  const yesterday = await sell([{ productId: producto._id, cantidad: 1 }], 'efectivo');
+  await Venta.collection.updateOne({ _id: yesterday._id }, { $set: { createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) } });
+
+  const resumen = await resumenVentasService.daily({ sucursalId: String(store._id) });
+
+  assert.equal(resumen.cantidadVentas, 3);
+  assert.equal(resumen.total, 6000);
+  assert.deepEqual(resumen.mostrador, { cantidad: 2, total: 3000 });
+  assert.deepEqual(resumen.pedidosWeb, { cantidad: 1, total: 3000 });
+  assert.deepEqual(
+    resumen.porMedioPago.filter((m) => m.cantidad > 0).map((m) => [m.medioPago, m.total]),
+    [['efectivo', 2000], ['transferencia', 3000], ['debito', 1000]]
+  );
+  assert.deepEqual(resumen.porVendedor.map((v) => [v.nombre, v.cantidad, v.total]), [['Carlos', 2, 5000], ['Ana', 1, 1000]]);
+});

@@ -51,6 +51,32 @@ const sellerIdParam = () => param('id').isMongoId().withMessage('ID de vendedor 
 
 router.get('/sucursales', authenticate, isAdmin, pos.listStores);
 
+// A real calendar date: 2026-02-30 is refused, not rolled over to March
+const isCalendarDate = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+};
+
+// Daily summary of a store's sales (defaults: main store, today in Argentina)
+router.get(
+  '/ventas/resumen',
+  authenticate,
+  isAdmin,
+  [
+    query('sucursal')
+      .optional()
+      .custom((value) => typeof value === 'string' && /^[a-f\d]{24}$/i.test(value))
+      .withMessage('Sucursal inválida'),
+    query('fecha')
+      .optional()
+      .custom(isCalendarDate)
+      .withMessage('La fecha tiene que tener el formato AAAA-MM-DD'),
+  ],
+  requestValidation,
+  pos.getDailySummary
+);
+
 router.get('/vendedores', authenticate, isAdmin, pos.listSellers);
 
 router.post(
