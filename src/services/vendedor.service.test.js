@@ -247,6 +247,12 @@ const fakeSellers = (...rows) => {
     sellers.filter((s) => matches(s, filter)).forEach((s) => Object.assign(s, update.$set));
     return {};
   });
+  stub(Vendedor, 'updateOne', async (filter, update) => {
+    writes.push(['updateOne', filter, update]);
+    const seller = sellers.find((s) => matches(s, filter));
+    if (seller) Object.assign(seller, update.$set);
+    return { modifiedCount: seller ? 1 : 0 };
+  });
   stub(Vendedor, 'findOneAndUpdate', (filter, update) => {
     writes.push(['findOneAndUpdate', filter, update]);
     const seller = sellers.find((s) => matches(s, filter));
@@ -309,6 +315,22 @@ test('linkToUser turns a lost race on the one-seller-per-user index into 409 SEL
   }));
 
   await assert.rejects(vendedorService.linkToUser(SELLER_ID, ADMIN), { statusCode: 409, code: 'SELLER_ALREADY_LINKED' });
+});
+
+test('linkToUser keeps the admin linked to their previous seller when the new one is taken meanwhile', async () => {
+  const { sellers } = fakeSellers(
+    { _id: SELLER_ID, nombre: 'Ana' },
+    { _id: 'seller-mine', nombre: 'Juani', usuario: ADMIN }
+  );
+  // Another admin links "Ana" between the check and the link
+  stub(Vendedor, 'findOneAndUpdate', () => {
+    sellers[0].usuario = OTHER_ADMIN;
+    return lean(null);
+  });
+
+  await assert.rejects(vendedorService.linkToUser(SELLER_ID, ADMIN), { statusCode: 409, code: 'SELLER_ALREADY_LINKED' });
+  assert.equal(String(sellers.find((s) => s._id === 'seller-mine').usuario), ADMIN);
+  assert.equal(String(sellers[0].usuario), OTHER_ADMIN);
 });
 
 test('unlinkFromUser unlinks only a seller linked to that admin', async () => {

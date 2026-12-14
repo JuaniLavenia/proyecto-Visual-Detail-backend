@@ -101,20 +101,41 @@ const vendedorService = {
     if (!vendedor) throw notFound();
     if (vendedor.usuario && String(vendedor.usuario) !== String(userId)) throw alreadyLinked();
 
-    await Vendedor.updateMany({ usuario: userId, _id: { $ne: id } }, { $set: { usuario: null } });
+    // The unique index allows one seller per user, so the previous one is
+    // unlinked first, and linked back if this link does not go through
+    const previous = await Vendedor.findOne({ usuario: userId, _id: { $ne: id } }, '_id').lean();
+    if (previous) await Vendedor.updateOne({ _id: previous._id, usuario: userId }, { $set: { usuario: null } });
+    const restorePrevious = async () => {
+      if (!previous) return;
+      try {
+        await Vendedor.updateOne({ _id: previous._id, usuario: null }, { $set: { usuario: userId } });
+      } catch (err) {
+        // Another seller got linked to this user meanwhile: that one stays
+        if (!isDuplicateKey(err)) throw err;
+      }
+    };
+
+    let linked;
     try {
-      const linked = await Vendedor.findOneAndUpdate(
+      linked = await Vendedor.findOneAndUpdate(
         { _id: id, activo: true, usuario: { $in: [null, userId] } },
         { $set: { usuario: userId } },
         { new: true, projection: ADMIN_FIELDS }
       ).lean();
-      if (!linked) throw alreadyLinked();
-      return toAdmin(linked);
     } catch (err) {
       // Another seller got linked to this user at the same time
-      if (isDuplicateKey(err)) throw alreadyLinked();
+      if (isDuplicateKey(err)) {
+        await restorePrevious();
+        throw alreadyLinked();
+      }
       throw err;
     }
+    if (!linked) {
+      // Taken by another user (or deactivated) since the check above
+      await restorePrevious();
+      throw alreadyLinked();
+    }
+    return toAdmin(linked);
   },
 
   /** Unlinks a seller, only when it is linked to this user */
