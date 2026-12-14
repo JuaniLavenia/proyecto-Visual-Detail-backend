@@ -1,5 +1,21 @@
 const bcrypt = require("bcryptjs");
 const { Schema, model } = require("mongoose");
+const {
+  MAX_CALLE_LENGTH,
+  MAX_CIUDAD_LENGTH,
+  MAX_INDICACIONES_LENGTH,
+} = require("../validators/entrega.validators");
+
+// "Simple" delivery address, also snapshotted on web orders and store sales
+// (see validators/entrega.validators.js). Optional notes: floor, apartment, directions.
+const direccionSchema = new Schema(
+  {
+    calle: { type: String, required: true, trim: true, maxlength: MAX_CALLE_LENGTH },
+    ciudad: { type: String, required: true, trim: true, maxlength: MAX_CIUDAD_LENGTH },
+    indicaciones: { type: String, trim: true, maxlength: MAX_INDICACIONES_LENGTH },
+  },
+  { _id: false }
+);
 
 const userSchema = new Schema({
   email: {
@@ -49,6 +65,11 @@ const userSchema = new Schema({
     type: String,
     trim: true,
   },
+  // Delivery address confirmed at checkout; unset until the user gives one
+  direccion: {
+    type: direccionSchema,
+    default: undefined,
+  },
   // Documents created before this field existed lack it: treat missing as active
   // (check `isActive === false`, never `!isActive`).
   isActive: {
@@ -77,5 +98,7 @@ userSchema.methods.toJSON = function () {
 };
 
 const User = model("User", userSchema);
+
+User.direccionSchema = direccionSchema;
 
 module.exports = User;

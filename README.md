@@ -169,7 +169,7 @@ Todas las rutas van bajo `/api`. "Auth" = requiere `Authorization: Bearer <acces
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
 | `GET` | `/api/user/:id` | Auth | Perfil propio (un admin puede ver cualquiera) |
-| `PUT` | `/api/user/:id` | Auth | Editar `name` y `phone` del perfil propio (`phone: ""` lo borra). El email solo lo cambia un admin (`PATCH /api/users/:id`) |
+| `PUT` | `/api/user/:id` | Auth | Editar `name`, `phone` y `direccion` del perfil propio (`phone: ""` y `direccion: null` lo borran). `direccion` = `{ calle, ciudad, indicaciones? }` (calle hasta 120 caracteres, ciudad hasta 60, indicaciones hasta 200; todo texto, sin espacios de más): inválida responde `400 VALIDATION_ERROR` ("Dirección inválida: ..."). El email solo lo cambia un admin (`PATCH /api/users/:id`) |
 | `GET` | `/api/users` | Admin | Listado paginado con búsqueda, filtros (`role`, `status`), orden y KPIs |
 | `POST` | `/api/users` | Admin | Crear/invitar un usuario (envía mail) |
 | `PATCH` | `/api/users/:id` | Admin | Editar `name`, `email`, `role`, `isActive` o `sucursal` (solo para cuentas `sucursal`; cambiarla cierra su sesión) |
@@ -191,14 +191,18 @@ Los vendedores no son usuarios del sitio: no inician sesión. La cuenta del loca
 | `POST` | `/api/pos/vendedor-activo` | Sucursal | `{ vendedorId, pin }` → `{ token, vendedor }`. PIN incorrecto: `400 INVALID_PIN` ("PIN incorrecto. Te quedan N intento(s)"); al 5.º seguido se bloquea 15 minutos: `429 PIN_LOCKED` |
 | `GET` | `/api/pos/sesion` | Sucursal + vendedor | Sucursal y vendedor activos. Sin vendedor válido: `403 SELLER_REQUIRED` |
 | `GET` | `/api/pos/productos` | Sucursal + vendedor | Catálogo completo para la pantalla de venta: `{ _id, name, price, precioMayorista, capacity, stock }` con el stock de esa sucursal (la búsqueda se hace en el navegador) |
-| `GET` | `/api/pos/clientes?q=` | Sucursal + vendedor | Busca clientes activos (minorista o mayorista) por nombre, email o teléfono (mínimo 2 caracteres, hasta 10). Devuelve `{ _id, name, phone, role }` |
+| `GET` | `/api/pos/clientes?q=` | Sucursal + vendedor | Busca clientes activos (minorista o mayorista) por nombre, email o teléfono (mínimo 2 caracteres, hasta 10). Devuelve `{ _id, name, phone, role, direccion? }` (`direccion` solo si el cliente la tiene: sirve para completar una venta "para enviar") |
 | `POST` | `/api/pos/clientes` | Sucursal + vendedor | Registra un cliente nuevo `{ name, phone, email }`: cuenta web minorista (el rol nunca se toma del pedido) con invitación por mail válida 7 días. Responde `201 { cliente, inviteSent }`. Email de un cliente existente: `409 CLIENT_EXISTS` con `error.details.cliente`; de otra cuenta: `409 EMAIL_IN_USE` |
-| `POST` | `/api/pos/ventas` | Sucursal + vendedor | Registra una venta: `{ lineas: [{ productId, cantidad }], medioPago, clienteId? }` (`efectivo`, `transferencia`, `debito`, `credito`, `mercadopago`). Responde `201` con la venta |
+| `POST` | `/api/pos/ventas` | Sucursal + vendedor | Registra una venta: `{ lineas: [{ productId, cantidad }], medioPago, clienteId?, entrega?: { direccion }, costoEnvio? }` (`efectivo`, `transferencia`, `debito`, `credito`, `mercadopago`). Con `entrega` la venta es "para enviar" (queda pendiente de entrega); `costoEnvio` (número de 0 a 9 999 999, a mano) solo se acepta con `entrega` (si no, `400 SHIPPING_NOT_APPLICABLE`). Responde `201` con la venta |
 | `GET` | `/api/pos/ventas/:id` | Sucursal + vendedor | Una venta de esa sucursal (para el ticket); de otra sucursal, `404 VENTA_NOT_FOUND` |
-| `GET` | `/api/pos/pedidos` | Sucursal + vendedor | Pedidos web pendientes que reservaron stock, del más viejo al más nuevo (hasta 100): `{ _id, numeroPedido, fecha, clienteNombre, telefono, productos: [{ nombre, cantidad, precio }], total }`. Solo la sucursal principal los ve; las demás reciben `[]` |
-| `POST` | `/api/pos/pedidos/:id/cerrar` | Sucursal + vendedor | Cierra un pedido web en el local: `{ medioPago }`. Responde `201` con la venta creada (`pedidoOrigen` = el pedido) |
+| `GET` | `/api/pos/pedidos` | Sucursal + vendedor | Pedidos web pendientes que reservaron stock, del más viejo al más nuevo (hasta 100): `{ _id, numeroPedido, fecha, clienteNombre, telefono, productos: [{ nombre, cantidad, precio }], total, tipoEntrega, direccionEnvio }` (`tipoEntrega` = `retiro` o `envio`; `direccionEnvio` es `null` en un retiro). Solo la sucursal principal los ve; las demás reciben `[]` |
+| `POST` | `/api/pos/pedidos/:id/cerrar` | Sucursal + vendedor | Cierra un pedido web en el local: `{ medioPago, costoEnvio? }`. Responde `201` con la venta creada (`pedidoOrigen` = el pedido). `costoEnvio` (opcional, por defecto 0) solo corresponde a un pedido de envío; en un retiro con costo mayor a 0 responde `400 SHIPPING_NOT_APPLICABLE` |
+| `GET` | `/api/pos/envios` | Sucursal + vendedor | "Envíos pendientes" de la sucursal (ventas con `entrega.estado: "pendiente"`, de mostrador y de pedidos web cerrados en el local), del más viejo al más nuevo (hasta 100): `{ _id, numeroVenta, fecha, origen: "local" \| "web", numeroPedido, clienteNombre, telefono, direccion, productos: [{ nombre, cantidad }], costoEnvio, total, medioPago }` |
+| `POST` | `/api/pos/envios/:ventaId/entregado` | Sucursal + vendedor | Marca un envío como entregado (no lee nada del body: el vendedor y la sucursal salen de la sesión). Responde `200` con la venta. Ya entregado o ganado por otra llamada: `409 DELIVERY_ALREADY_DONE`; venta de otra sucursal, inexistente o que no es un envío: `404 DELIVERY_NOT_FOUND` |
 
 Ventas: los precios los pone el servidor con la misma regla que los pedidos web (minorista, o `precioMayorista` si el cliente es mayorista y el producto lo tiene; sin cliente es consumidor final) y nunca los manda el cliente. Quedan copiados en la venta junto con el nombre del producto, del vendedor y del cliente. Un cliente inexistente o dado de baja responde `400 CLIENT_NOT_FOUND`. Solo un admin puede pasar un cliente a mayorista. Las cantidades del mismo producto se suman en una línea. El stock se descuenta en la sucursal de la cuenta en la misma transacción que la venta (movimientos `venta`, motivo `Venta #N`); si algo no alcanza responde `409 OUT_OF_STOCK` como un pedido web y no se guarda nada. Una venta y un pedido web que compiten por la última unidad nunca la venden dos veces. `numeroVenta` sale de su propio contador fuera de la transacción, así que una venta rechazada puede dejar un número salteado.
+
+Envíos: un pedido web puede ser `retiro` (por defecto, también los pedidos anteriores a esta función) o `envio`. Una venta de mostrador "para enviar" y un pedido web de envío cerrado en el local terminan igual: una `Venta` con `entrega: { direccion, estado: "pendiente" }` que aparece en `GET /api/pos/envios`. `costoEnvio` es siempre manual (el pedido web nace con 0 y el costo se define al cerrarlo) y el `total` de la venta **incluye** el envío: las líneas suman `total - costoEnvio` (las ventas existentes tienen `costoEnvio` 0 y su total no cambia). Marcar entregado usa una actualización condicionada a `entrega.estado: "pendiente"`, así que con llamadas en paralelo solo una gana y guarda el vendedor y la fecha (`entregadoPor`, `entregadoEn`). La cuenta de la sucursal nunca escribe en el perfil de un cliente.
 
 Pedidos web en el local: cerrar un pedido lo pasa a `Completado` y crea una venta con los precios del pedido, el cliente del pedido, el vendedor activo y el medio de pago, en una sola transacción. La venta **consume la reserva** del pedido: no mueve stock, porque ya se descontó al crearse el pedido. El pedido queda enlazado (`venta`) y desde entonces no se puede cambiar de estado: `409 ORDER_CLOSED_AT_STORE` ("Este pedido se cerró en el local con una venta y ya no se puede cambiar"), así nunca devuelve un stock que ya se vendió. Un pedido que ya no está pendiente responde `409 ORDER_NOT_PENDING`; uno anterior a las reservas de stock no aparece en la lista y responde `409 ORDER_NOT_CLOSABLE` (se cierra desde el admin); si otro cierre o una cancelación gana mientras tanto, `409 ORDER_CHANGED`. Dos cierres del mismo pedido nunca crean dos ventas (además hay un índice único sobre `pedidoOrigen`). El admin puede seguir cancelando los pendientes desde la pantalla de pedidos.
 
@@ -249,7 +253,7 @@ Pedidos web en el local: cerrar un pedido lo pasa a `Completado` y crea una vent
 
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
-| `POST` | `/api/pedidos` | Auth | Crear pedido del usuario del token |
+| `POST` | `/api/pedidos` | Auth | Crear pedido del usuario del token: `{ productos, telefono?, tipoEntrega?, direccion? }`. `tipoEntrega` = `retiro` (por defecto) o `envio`. Con `envio` hace falta una dirección `{ calle, ciudad, indicaciones? }`: la del body (que además pasa a ser la del perfil, igual que el teléfono y antes de crear el pedido) o la del perfil; sin ninguna responde `400 ADDRESS_REQUIRED` ("Necesitamos una dirección para el envío"). La dirección queda copiada en el pedido (`direccionEnvio`); en un retiro se ignora. El costo de envío no lo manda el cliente: se coordina y se define al cerrar el pedido en el local |
 | `GET` | `/api/pedidos/:userId` | Auth | Pedidos de un usuario (propios, o cualquiera si es admin) |
 | `PUT` | `/api/pedido/cancelar/:id` | Auth | Cancelar un pedido propio pendiente |
 | `PUT` | `/api/pedido/modificar/:id` | Auth | Cambiar estado (`{ nuevoEstado }`): el admin cualquier estado, el dueño solo cancelar uno pendiente |
@@ -283,6 +287,7 @@ Stock: al crearse, el pedido reserva su stock en la sucursal principal (en la mi
   "sucursal": "ObjectId (solo cuentas sucursal)",
   "name": "string",
   "phone": "string",
+  "direccion": { "calle": "string", "ciudad": "string", "indicaciones": "string (opcional)" },
   "isActive": "boolean"
 }
 ```
@@ -320,8 +325,10 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
 
 ### Venta
 ```json
-{ "numeroVenta": 1, "sucursal": "ObjectId", "vendedor": "ObjectId", "vendedorNombre": "Carlos", "cliente": "ObjectId | null", "clienteNombre": "string | null", "lineas": [{ "producto": "ObjectId", "nombre": "Cera", "capacity": "500ml", "precioUnitario": 1500, "cantidad": 2, "subtotal": 3000 }], "total": 3000, "medioPago": "efectivo | transferencia | debito | credito | mercadopago" }
+{ "numeroVenta": 1, "sucursal": "ObjectId", "vendedor": "ObjectId", "vendedorNombre": "Carlos", "cliente": "ObjectId | null", "clienteNombre": "string | null", "lineas": [{ "producto": "ObjectId", "nombre": "Cera", "capacity": "500ml", "precioUnitario": 1500, "cantidad": 2, "subtotal": 3000 }], "total": 3500, "costoEnvio": 500, "entrega": { "direccion": { "calle": "string", "ciudad": "string", "indicaciones": "string" }, "estado": "pendiente | entregado", "entregadoEn": "Date | null", "entregadoPor": "string | null" }, "medioPago": "efectivo | transferencia | debito | credito | mercadopago" }
 ```
+
+`total` incluye `costoEnvio` (por defecto 0). `entrega` es `null` para una venta entregada en el mostrador y para un pedido de retiro cerrado; las ventas anteriores a los envíos no tienen `entrega` ni `costoEnvio`. Índice nuevo `{ sucursal, entrega.estado, createdAt }` para la lista de envíos pendientes.
 
 ### Brand / Category
 ```json
@@ -353,9 +360,14 @@ Solo una sucursal puede ser `principal`; se crea sola la primera vez que se escr
   "total": "number",
   "estado": "Pendiente | Completado | Cancelado",
   "telefono": "string",
-  "stockReservado": "boolean"
+  "stockReservado": "boolean",
+  "tipoEntrega": "retiro | envio",
+  "direccionEnvio": { "calle": "string", "ciudad": "string", "indicaciones": "string (opcional)" },
+  "costoEnvio": "number"
 }
 ```
+
+`tipoEntrega`, `direccionEnvio` y `costoEnvio` son del pedido con envío: los pedidos anteriores no los tienen y se leen como `retiro`, sin dirección y con costo 0. `direccionEnvio` es una copia de la dirección al hacer el pedido (no cambia si el cliente edita su perfil). `total` no incluye el envío (se suma en la venta al cerrar).
 
 `precio` es el precio unitario al momento del pedido según el rol. Los pedidos viejos pueden no tener `producto`, `precio` ni `total`.
 

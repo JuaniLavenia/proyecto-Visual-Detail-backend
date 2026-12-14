@@ -152,3 +152,50 @@ test('admin orders query rejects out-of-range page/limit and unknown estado', as
   const { errors } = await validateAdminList({ page: '0', limit: '101', estado: 'Enviado' });
   assert.deepEqual(errors.map((e) => e.path).sort(), ['estado', 'limit', 'page']);
 });
+
+// ---------- delivery (U7a) ----------
+
+const ADDRESS = { calle: '  Lamadrid 50 ', ciudad: 'Yerba Buena', indicaciones: '' };
+
+test('create order without delivery fields still validates and adds none', async () => {
+  const { req, errors } = await validateCreate({ productos: PRODUCTOS });
+
+  assert.deepEqual(errors, []);
+  assert.equal('tipoEntrega' in req.body, false);
+  assert.equal('direccion' in req.body, false);
+});
+
+test('create order accepts retiro and envio with a normalized address', async () => {
+  const retiro = await validateCreate({ productos: PRODUCTOS, tipoEntrega: 'retiro' });
+  assert.deepEqual(retiro.errors, []);
+
+  const envio = await validateCreate({ productos: PRODUCTOS, tipoEntrega: 'envio', direccion: ADDRESS });
+  assert.deepEqual(envio.errors, []);
+  assert.deepEqual(envio.req.body.direccion, { calle: 'Lamadrid 50', ciudad: 'Yerba Buena' });
+});
+
+test('create order refuses an unknown delivery type, with its message', async () => {
+  for (const tipoEntrega of ['delivery', 'Envio', ['envio'], 1, {}]) {
+    const { errors } = await validateCreate({ productos: PRODUCTOS, tipoEntrega });
+    assert.equal(errors.length, 1, JSON.stringify(tipoEntrega));
+    assert.equal(errors[0].path, 'tipoEntrega');
+    assert.equal(errors[0].msg, 'El tipo de entrega debe ser: retiro o envio');
+  }
+});
+
+test('create order refuses a malformed address, with its message', async () => {
+  for (const direccion of ['Lamadrid 50', [], [{ calle: 'a', ciudad: 'b' }], {}, { calle: 'Lamadrid 50' }, { calle: ['x'], ciudad: 'y' }]) {
+    const { errors } = await validateCreate({ productos: PRODUCTOS, tipoEntrega: 'envio', direccion });
+    assert.equal(errors.length, 1, JSON.stringify(direccion));
+    assert.equal(errors[0].path, 'direccion');
+    assert.match(errors[0].msg, /^Dirección inválida/);
+  }
+});
+
+test('create order treats a null or empty address as not given (the profile one is used)', async () => {
+  for (const direccion of [null, '']) {
+    const { errors, req } = await validateCreate({ productos: PRODUCTOS, tipoEntrega: 'envio', direccion });
+    assert.deepEqual(errors, []);
+    assert.ok(!req.body.direccion);
+  }
+});

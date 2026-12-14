@@ -64,6 +64,8 @@ const createSale = asyncHandler(async (req, res) => {
     lineas: req.body.lineas.map(({ productId, cantidad }) => ({ productId, cantidad })),
     medioPago: req.body.medioPago,
     ...(req.body.clienteId && { clienteId: req.body.clienteId }),
+    ...(req.body.entrega && { entrega: req.body.entrega }),
+    ...(req.body.costoEnvio !== undefined && { costoEnvio: req.body.costoEnvio }),
   });
   res.status(201).json(success(venta, 'Venta registrada'));
 });
@@ -84,8 +86,24 @@ const closeWebOrder = asyncHandler(async (req, res) => {
     vendedor: req.vendedor,
     pedidoId: req.params.id,
     medioPago: req.body.medioPago,
+    ...(req.body.costoEnvio !== undefined && { costoEnvio: req.body.costoEnvio }),
   });
   res.status(201).json(success(venta, 'Pedido cerrado'));
+});
+
+// ---------- deliveries (store account + active seller) ----------
+
+const listDeliveries = asyncHandler(async (req, res) => {
+  res.json(success(await ventaService.listDeliveries(req.sucursal)));
+});
+
+const markDelivered = asyncHandler(async (req, res) => {
+  const venta = await ventaService.markDelivered({
+    sucursal: req.sucursal,
+    vendedor: req.vendedor,
+    ventaId: req.params.ventaId,
+  });
+  res.json(success(venta, 'Envío marcado como entregado'));
 });
 
 // ---------- clients (store account + active seller) ----------
@@ -111,6 +129,8 @@ module.exports = {
   getSale,
   listWebOrders,
   closeWebOrder,
+  listDeliveries,
+  markDelivered,
   listStores,
   listSellers,
   createSeller,

@@ -243,3 +243,158 @@ test('a pending order from before reservations is not listed and cannot be close
   );
   assert.equal(await Venta.countDocuments(), 0);
 });
+
+// ---------- deliveries (U7a) ----------
+
+const ADDRESS = { calle: 'Lamadrid 50', ciudad: 'Yerba Buena', indicaciones: 'Piso 2' };
+
+test('a counter sale para enviar saves a pending delivery and a total that includes the shipping', async () => {
+  const cera = await productWithStock(5, 1500);
+
+  const venta = await ventaService.create({
+    sucursal: store,
+    vendedor: SELLER,
+    lineas: [{ productId: cera._id, cantidad: 2 }],
+    medioPago: 'efectivo',
+    entrega: { direccion: ADDRESS },
+    costoEnvio: 700,
+  });
+
+  const saved = await Venta.findById(venta._id).lean();
+  assert.equal(saved.total, 3000 + 700);
+  assert.equal(saved.costoEnvio, 700);
+  assert.equal(saved.entrega.estado, 'pendiente');
+  assert.deepEqual(saved.entrega.direccion, ADDRESS);
+  assert.equal(saved.entrega.entregadoEn, null);
+  // Stock moves like any sale
+  assert.equal((await stockOf(cera._id)).cantidad, 3);
+
+  const [pending] = await ventaService.listDeliveries(store);
+  assert.equal(String(pending._id), String(venta._id));
+  assert.equal(pending.origen, 'local');
+  assert.deepEqual(pending.direccion, ADDRESS);
+});
+
+test('a counter sale (no delivery) is never listed as a delivery and cannot be marked delivered', async () => {
+  const cera = await productWithStock(5);
+  const venta = await sell([{ productId: cera._id, cantidad: 1 }]);
+
+  assert.deepEqual(await ventaService.listDeliveries(store), []);
+  await assert.rejects(ventaService.markDelivered({ sucursal: store, vendedor: SELLER, ventaId: venta._id }), {
+    statusCode: 404,
+    code: 'DELIVERY_NOT_FOUND',
+  });
+});
+
+test('closing an envio web order creates a pending delivery with the order address and the shipping cost', async () => {
+  const cera = await productWithStock(5, 1500);
+  const pedido = await pedidoService.createForUser(
+    { _id: new Types.ObjectId(), phone: '+5491145678901', role: 'minorista' },
+    { productos: [{ productId: cera._id, cantidad: 2 }], tipoEntrega: 'envio', direccion: ADDRESS }
+  );
+  assert.equal(pedido.tipoEntrega, 'envio');
+
+  const [listed] = await ventaService.listWebOrders(store);
+  assert.equal(listed.tipoEntrega, 'envio');
+  assert.deepEqual(listed.direccionEnvio, ADDRESS);
+
+  const venta = await ventaService.closeWebOrder({
+    sucursal: store,
+    vendedor: SELLER,
+    pedidoId: pedido._id,
+    medioPago: 'transferencia',
+    costoEnvio: 900,
+  });
+
+  const saved = await Venta.findById(venta._id).lean();
+  assert.equal(saved.entrega.estado, 'pendiente');
+  assert.deepEqual(saved.entrega.direccion, ADDRESS);
+  assert.equal(saved.costoEnvio, 900);
+  assert.equal(saved.total, 3000 + 900);
+  const closed = await Pedido.findById(pedido._id).lean();
+  assert.equal(closed.estado, 'Completado');
+  assert.equal(closed.costoEnvio, 900);
+  assert.equal(closed.total, 3000);
+  // The reservation is consumed, not taken again
+  const state = await stockOf(cera._id);
+  assert.equal(state.cantidad, 3);
+  assert.deepEqual(state.movements.map((m) => m.tipo), ['reserva']);
+
+  const [pending] = await ventaService.listDeliveries(store);
+  assert.equal(pending.origen, 'web');
+  assert.equal(pending.numeroPedido, pedido.numeroPedido);
+  assert.equal(pending.telefono, '+5491145678901');
+  assert.deepEqual(pending.direccion, ADDRESS);
+});
+
+test('closing a retiro web order still creates a plain sale: no delivery, no shipping', async () => {
+  const cera = await productWithStock(5, 1500);
+  const pedido = await webOrder(cera, 1);
+
+  const venta = await ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: pedido._id, medioPago: 'efectivo' });
+
+  const saved = await Venta.findById(venta._id).lean();
+  assert.equal(saved.entrega, null);
+  assert.equal(saved.costoEnvio, 0);
+  assert.equal(saved.total, pedido.total);
+  assert.deepEqual(await ventaService.listDeliveries(store), []);
+});
+
+test('a delivery is marked delivered once: three parallel calls give one winner, the rest 409', async () => {
+  const cera = await productWithStock(5);
+  const venta = await ventaService.create({
+    sucursal: store,
+    vendedor: SELLER,
+    lineas: [{ productId: cera._id, cantidad: 1 }],
+    medioPago: 'efectivo',
+    entrega: { direccion: ADDRESS },
+  });
+  const mark = (nombre) => ventaService.markDelivered({ sucursal: store, vendedor: { _id: SELLER._id, nombre }, ventaId: venta._id });
+
+  const results = await Promise.allSettled([mark('Carlos'), mark('Ana'), mark('Luis')]);
+
+  const winners = results.filter((r) => r.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  for (const { reason } of results.filter((r) => r.status === 'rejected')) {
+    assert.equal(reason.code, 'DELIVERY_ALREADY_DONE');
+    assert.equal(reason.statusCode, 409);
+  }
+  const saved = await Venta.findById(venta._id).lean();
+  assert.equal(saved.entrega.estado, 'entregado');
+  // The recorded seller and date are the winner's, never overwritten
+  assert.equal(saved.entrega.entregadoPor, winners[0].value.entrega.entregadoPor);
+  assert.ok(saved.entrega.entregadoEn instanceof Date);
+  assert.deepEqual(await ventaService.listDeliveries(store), []);
+});
+
+test("another store's delivery cannot be listed or marked delivered", async () => {
+  const cera = await productWithStock(5);
+  const venta = await ventaService.create({
+    sucursal: store,
+    vendedor: SELLER,
+    lineas: [{ productId: cera._id, cantidad: 1 }],
+    medioPago: 'efectivo',
+    entrega: { direccion: ADDRESS },
+  });
+  const other = { _id: new Types.ObjectId(), nombre: 'Sucursal Norte', principal: false };
+
+  assert.deepEqual(await ventaService.listDeliveries(other), []);
+  await assert.rejects(ventaService.markDelivered({ sucursal: other, vendedor: SELLER, ventaId: venta._id }), {
+    code: 'DELIVERY_NOT_FOUND',
+  });
+  assert.equal((await Venta.findById(venta._id).lean()).entrega.estado, 'pendiente');
+});
+
+test('a web order from before deliveries (no delivery fields) is listed as a retiro and closes as before', async () => {
+  const cera = await productWithStock(5);
+  const pedido = await webOrder(cera, 1);
+  await Pedido.collection.updateOne({ _id: pedido._id }, { $unset: { tipoEntrega: '', costoEnvio: '', direccionEnvio: '' } });
+
+  const [listed] = await ventaService.listWebOrders(store);
+  assert.equal(listed.tipoEntrega, 'retiro');
+  assert.equal(listed.direccionEnvio, null);
+
+  const venta = await ventaService.closeWebOrder({ sucursal: store, vendedor: SELLER, pedidoId: pedido._id, medioPago: 'efectivo' });
+  assert.equal(venta.entrega, null);
+  assert.equal(venta.total, pedido.total);
+});

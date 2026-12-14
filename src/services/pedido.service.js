@@ -12,6 +12,7 @@ const { AppError } = require('../middleware/error.middleware');
 const { escapeRegex } = require('./product-query');
 const { buildUserFilter } = require('./user.service');
 const { normalizePhone, MAX_PRODUCT_QUANTITY } = require('../validators/pedido.validators');
+const { normalizeAddress, sameAddress } = require('../validators/entrega.validators');
 const { ensureOrderCounter } = require('./order-counter');
 const { withTransaction, STOCK_TRANSACTION_RETRY } = require('../utils/with-transaction');
 const inventoryService = require('./inventory.service');
@@ -169,8 +170,15 @@ class PedidoService {
    * Create an order for the authenticated user. `telefono` must already be
    * validated and normalized; when given it also becomes the profile phone,
    * otherwise the stored profile phone is used. One of them is required.
+   *
+   * `tipoEntrega` is "retiro" (default) or "envio". A delivery needs an
+   * address, handled like the phone: `direccion` (already validated and
+   * normalized) also becomes the profile address, otherwise the stored one is
+   * used, and one of them is required (400 ADDRESS_REQUIRED). It is
+   * snapshotted on the order. A pickup ignores any address. The shipping cost
+   * is agreed later, so the order starts at 0.
    */
-  async createForUser(user, { productos = [], telefono } = {}) {
+  async createForUser(user, { productos = [], telefono, tipoEntrega = 'retiro', direccion } = {}) {
     // A stored phone may predate normalization (e.g. "3814159688"); one
     // that cannot be normalized counts as missing so the client asks again
     const phone = telefono || (user.phone ? normalizePhone(user.phone) : null);
@@ -182,13 +190,24 @@ class PedidoService {
       );
     }
 
+    // A stored address that is incomplete counts as missing, like a bad phone
+    const storedAddress = normalizeAddress(user.direccion);
+    const address = tipoEntrega === 'envio' ? direccion || storedAddress : null;
+    if (tipoEntrega === 'envio' && !address) {
+      throw new AppError('Necesitamos una dirección para el envío', 400, 'ADDRESS_REQUIRED');
+    }
+
     // Priced before the profile update, so a rejected order changes nothing
     const { lines, total } = await priceOrderLines(productos, user.role);
 
     // Profile first: if it fails, no order is created (a client retry
     // would otherwise duplicate the order)
-    if (phone !== user.phone) {
-      await User.updateOne({ _id: user._id }, { $set: { phone } });
+    const profileUpdate = {
+      ...(phone !== user.phone && { phone }),
+      ...(address && !sameAddress(address, storedAddress) && { direccion: address }),
+    };
+    if (Object.keys(profileUpdate).length > 0) {
+      await User.updateOne({ _id: user._id }, { $set: profileUpdate });
     }
 
     // The order reserves its stock and the ordered products leave the cart
@@ -200,6 +219,8 @@ class PedidoService {
         productos: lines,
         total,
         stockReservado: true,
+        tipoEntrega,
+        ...(address && { direccionEnvio: address }),
       },
       {
         afterSave: async (pedido, session) => {

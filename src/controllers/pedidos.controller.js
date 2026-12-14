@@ -10,8 +10,14 @@ const { success } = require('../utils/response-formatter');
 
 const createPedido = asyncHandler(async (req, res, next) => {
   // The owner is always the token user; any `usuario` in the body is ignored
-  const { productos, telefono } = req.body;
-  const pedido = await pedidoService.createForUser(req.user, { productos, telefono });
+  // The shipping cost is never read: it is agreed later and set at the store
+  const { productos, telefono, tipoEntrega, direccion } = req.body;
+  const pedido = await pedidoService.createForUser(req.user, {
+    productos,
+    telefono,
+    ...(tipoEntrega && { tipoEntrega }),
+    ...(direccion && { direccion }),
+  });
   res.status(201).json(success(pedido, 'Pedido creado exitosamente'));
 });
 

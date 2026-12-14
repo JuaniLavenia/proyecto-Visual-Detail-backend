@@ -737,3 +737,114 @@ test('findAllWithUser skips the user lookup without a search', async () => {
     User.find = originals.userFind;
   }
 });
+
+// ---------- delivery: retiro / envio with a profile address (U7a) ----------
+
+const ADDRESS = { calle: 'Lamadrid 50', ciudad: 'Yerba Buena', indicaciones: 'Piso 2' };
+const OTHER_ADDRESS = { calle: 'Av. Aconquija 800', ciudad: 'Yerba Buena' };
+const WITH_PHONE = { _id: USER_ID, phone: '+541123456789' };
+
+test('createForUser without a delivery type keeps its previous behaviour: retiro, no address, no profile write', async () => {
+  const pedido = await pedidoService.createForUser(WITH_PHONE, { productos: PRODUCTOS });
+
+  assert.equal(pedido.tipoEntrega, 'retiro');
+  assert.equal(pedido.direccionEnvio, undefined);
+  assert.equal(pedido.costoEnvio, 0);
+  assert.deepEqual(profileUpdates, []);
+});
+
+test('createForUser retiro ignores any address: it is neither snapshotted nor saved to the profile', async () => {
+  const pedido = await pedidoService.createForUser(WITH_PHONE, {
+    productos: PRODUCTOS,
+    tipoEntrega: 'retiro',
+    direccion: ADDRESS,
+  });
+
+  assert.equal(pedido.tipoEntrega, 'retiro');
+  assert.equal(pedido.direccionEnvio, undefined);
+  assert.deepEqual(profileUpdates, []);
+});
+
+test('createForUser envio with an address saves it to the profile and snapshots it on the order', async () => {
+  const pedido = await pedidoService.createForUser(WITH_PHONE, {
+    productos: PRODUCTOS,
+    tipoEntrega: 'envio',
+    direccion: ADDRESS,
+  });
+
+  assert.equal(pedido.tipoEntrega, 'envio');
+  assert.deepEqual(pedido.direccionEnvio.toObject(), ADDRESS);
+  assert.equal(pedido.costoEnvio, 0);
+  assert.deepEqual(profileUpdates, [{ filter: { _id: USER_ID }, update: { $set: { direccion: ADDRESS } } }]);
+  assert.equal(saved.length, 1);
+});
+
+test('createForUser envio updates phone and address in one profile write, before the order is saved', async () => {
+  const order = [];
+  User.updateOne = async (filter, update) => {
+    order.push('profile');
+    profileUpdates.push({ filter, update });
+    return { modifiedCount: 1 };
+  };
+  const save = Pedido.prototype.save;
+  Pedido.prototype.save = async function (options) {
+    order.push('order');
+    return save.call(this, options);
+  };
+
+  await pedidoService.createForUser({ _id: USER_ID }, {
+    productos: PRODUCTOS,
+    telefono: '+541123456789',
+    tipoEntrega: 'envio',
+    direccion: ADDRESS,
+  });
+
+  assert.deepEqual(profileUpdates, [
+    { filter: { _id: USER_ID }, update: { $set: { phone: '+541123456789', direccion: ADDRESS } } },
+  ]);
+  assert.deepEqual(order, ['profile', 'order']);
+});
+
+test('createForUser envio without a body address uses the profile one and does not rewrite it', async () => {
+  const user = { ...WITH_PHONE, direccion: { ...OTHER_ADDRESS } };
+
+  const pedido = await pedidoService.createForUser(user, { productos: PRODUCTOS, tipoEntrega: 'envio' });
+
+  assert.deepEqual(pedido.direccionEnvio.toObject(), OTHER_ADDRESS);
+  assert.deepEqual(profileUpdates, []);
+});
+
+test('createForUser envio with the same address as the profile does not rewrite it', async () => {
+  const user = { ...WITH_PHONE, direccion: { ...ADDRESS } };
+
+  await pedidoService.createForUser(user, { productos: PRODUCTOS, tipoEntrega: 'envio', direccion: ADDRESS });
+
+  assert.deepEqual(profileUpdates, []);
+});
+
+test('createForUser envio with a different address replaces the profile one', async () => {
+  const user = { ...WITH_PHONE, direccion: { ...OTHER_ADDRESS } };
+
+  const pedido = await pedidoService.createForUser(user, { productos: PRODUCTOS, tipoEntrega: 'envio', direccion: ADDRESS });
+
+  assert.deepEqual(pedido.direccionEnvio.toObject(), ADDRESS);
+  assert.deepEqual(profileUpdates, [{ filter: { _id: USER_ID }, update: { $set: { direccion: ADDRESS } } }]);
+});
+
+test('createForUser envio without any address answers 400 ADDRESS_REQUIRED and changes nothing', async () => {
+  for (const user of [WITH_PHONE, { ...WITH_PHONE, direccion: {} }, { ...WITH_PHONE, direccion: { calle: 'Lamadrid 50' } }]) {
+    await assert.rejects(
+      pedidoService.createForUser(user, { productos: PRODUCTOS, telefono: '+541123456789', tipoEntrega: 'envio' }),
+      { statusCode: 400, code: 'ADDRESS_REQUIRED', message: 'Necesitamos una dirección para el envío' }
+    );
+  }
+  assert.equal(saved.length, 0);
+  assert.deepEqual(profileUpdates, []);
+  assert.deepEqual(cartClears, []);
+});
+
+test('createForUser asks for the phone before the address', async () => {
+  await assert.rejects(pedidoService.createForUser({ _id: USER_ID }, { productos: PRODUCTOS, tipoEntrega: 'envio' }), {
+    code: 'PHONE_REQUIRED',
+  });
+});

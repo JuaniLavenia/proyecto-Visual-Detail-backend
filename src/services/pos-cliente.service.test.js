@@ -49,8 +49,19 @@ test('search looks up active clients by name, email or phone and returns only na
   assert.deepEqual(calls.filter.isActive, { $ne: false });
   const fields = calls.filter.$or.map((condition) => Object.keys(condition)[0]);
   assert.deepEqual(fields.sort(), ['email', 'name']);
-  assert.equal(calls.select, 'name phone role');
+  // The delivery address (when the client has one) prefills "para enviar"
+  assert.equal(calls.select, 'name phone role direccion');
   assert.equal(calls.limit, 10);
+});
+
+test('search returns the delivery address of a client that has one, and none for the rest', async () => {
+  const direccion = { calle: 'Lamadrid 50', ciudad: 'Yerba Buena' };
+  stub(User, 'find', () => query([{ ...ANA, direccion }, ANA], {}));
+
+  const result = await clienteService.search('Ana');
+
+  assert.deepEqual(result, [{ ...ANA, direccion }, ANA]);
+  assert.equal('direccion' in result[1], false);
 });
 
 test('search also matches the digits of a phone, whatever way it is typed', async () => {

@@ -12,6 +12,13 @@ const { withTransaction, STOCK_TRANSACTION_RETRY } = require('../utils/with-tran
 
 const SALE_COUNTER_ID = 'numeroVenta';
 
+const roundMoney = (value) => Math.round(value * 100) / 100;
+
+// Pending deliveries listed in the sales mode at most (oldest first)
+const MAX_DELIVERIES = 100;
+
+const shippingNotApplicable = (message) => new AppError(message, 400, 'SHIPPING_NOT_APPLICABLE');
+
 /**
  * Next sale number. Taken outside the sale transaction (a counter written
  * inside it would make every concurrent sale conflict), so a sale that
@@ -67,9 +74,17 @@ const ventaService = {
    * in the same transaction; a line over the stock rejects the whole sale
    * with 409 OUT_OF_STOCK and nothing is saved.
    *
-   * @param {{sucursal: object, vendedor: {_id, nombre}, lineas: Array<{productId, cantidad}>, medioPago: string, clienteId?: string}} sale
+   * With `entrega: { direccion }` the sale is a delivery, pending until it is
+   * marked delivered; `costoEnvio` (manual, default 0, only for a delivery)
+   * is added to the total.
+   *
+   * @param {{sucursal: object, vendedor: {_id, nombre}, lineas: Array<{productId, cantidad}>, medioPago: string, clienteId?: string, entrega?: {direccion: object}, costoEnvio?: number}} sale
    */
-  async create({ sucursal, vendedor, lineas, medioPago, clienteId }) {
+  async create({ sucursal, vendedor, lineas, medioPago, clienteId, entrega, costoEnvio }) {
+    // Before taking a number or any stock
+    if (!entrega && costoEnvio > 0) {
+      throw shippingNotApplicable('El costo de envío solo aplica a una venta para enviar');
+    }
     const cliente = clienteId ? await clienteService.findForSale(clienteId) : null;
     const merged = mergeLines(lineas);
     const productos = await Producto.find(
@@ -93,7 +108,8 @@ const ventaService = {
         subtotal: precioUnitario * cantidad,
       };
     });
-    const total = detalle.reduce((sum, linea) => sum + linea.subtotal, 0);
+    const shipping = entrega ? roundMoney(costoEnvio ?? 0) : 0;
+    const total = roundMoney(detalle.reduce((sum, linea) => sum + linea.subtotal, 0) + shipping);
 
     const numeroVenta = await nextSaleNumber();
 
@@ -116,6 +132,8 @@ const ventaService = {
               clienteNombre: cliente?.name ?? null,
               lineas: detalle,
               total,
+              costoEnvio: shipping,
+              entrega: entrega ? { direccion: entrega.direccion, estado: 'pendiente' } : null,
               medioPago,
             },
           ],
@@ -138,7 +156,7 @@ const ventaService = {
   async listWebOrders(sucursal) {
     if (sucursal.principal !== true) return [];
     const pedidos = await Pedido.find({ estado: 'Pendiente', stockReservado: true })
-      .select('numeroPedido usuario telefono productos total createdAt')
+      .select('numeroPedido usuario telefono productos total createdAt tipoEntrega direccionEnvio')
       .populate('usuario', 'name')
       .sort({ _id: 1 })
       .limit(MAX_WEB_ORDERS)
@@ -151,6 +169,9 @@ const ventaService = {
       telefono: pedido.telefono ?? null,
       productos: pedido.productos.map(({ nombre, cantidad, precio }) => ({ nombre, cantidad, precio })),
       total: pedido.total,
+      // Orders from before deliveries have no type: they are pickups
+      tipoEntrega: pedido.tipoEntrega ?? 'retiro',
+      direccionEnvio: pedido.direccionEnvio ?? null,
     }));
   },
 
@@ -162,9 +183,13 @@ const ventaService = {
    * The guarded update makes a concurrent close or cancel lose with 409
    * ORDER_CHANGED, so a reservation is consumed exactly once.
    *
-   * @param {{sucursal: object, vendedor: {_id, nombre}, pedidoId: string, medioPago: string}} close
+   * An envio order becomes a sale with a pending delivery at the order's
+   * address; `costoEnvio` (manual, default 0) is stored on the order and
+   * added to the sale total. A retiro order takes no shipping cost.
+   *
+   * @param {{sucursal: object, vendedor: {_id, nombre}, pedidoId: string, medioPago: string, costoEnvio?: number}} close
    */
-  async closeWebOrder({ sucursal, vendedor, pedidoId, medioPago }) {
+  async closeWebOrder({ sucursal, vendedor, pedidoId, medioPago, costoEnvio }) {
     if (sucursal.principal !== true) throw orderNotFound();
 
     // Checked before taking a sale number, so a refused close leaves no gap
@@ -172,6 +197,12 @@ const ventaService = {
     if (!pedido) throw orderNotFound();
     const refusal = closeRefusal(pedido);
     if (refusal) throw refusal;
+
+    const isDelivery = pedido.tipoEntrega === 'envio';
+    if (!isDelivery && costoEnvio > 0) {
+      throw shippingNotApplicable('Este pedido es para retirar: no lleva costo de envío');
+    }
+    const shipping = isDelivery ? roundMoney(costoEnvio ?? 0) : 0;
 
     const lineas = pedido.productos.map(({ producto, nombre, precio, cantidad }) => ({
       producto,
@@ -188,7 +219,7 @@ const ventaService = {
         const ventaId = new Types.ObjectId();
         const closed = await Pedido.findOneAndUpdate(
           { _id: pedido._id, estado: 'Pendiente', stockReservado: true, venta: null },
-          { $set: { estado: 'Completado', venta: ventaId } },
+          { $set: { estado: 'Completado', venta: ventaId, costoEnvio: shipping } },
           { new: true, session }
         ).lean();
         if (!closed) {
@@ -205,7 +236,9 @@ const ventaService = {
               cliente: pedido.usuario?._id ?? null,
               clienteNombre: pedido.usuario?.name ?? null,
               lineas,
-              total: pedido.total,
+              total: roundMoney(pedido.total + shipping),
+              costoEnvio: shipping,
+              entrega: isDelivery ? { direccion: pedido.direccionEnvio, estado: 'pendiente' } : null,
               medioPago,
               pedidoOrigen: pedido._id,
             },
@@ -217,6 +250,64 @@ const ventaService = {
       STOCK_TRANSACTION_RETRY
     );
     return venta.toObject();
+  },
+
+  /**
+   * Sales to deliver that are still pending, for both origins (counter and
+   * web orders closed at the store), oldest first. The phone comes from the
+   * web order or the client's profile, so the driver can call.
+   *
+   * @param {object} sucursal - the account's Sucursal document
+   */
+  async listDeliveries(sucursal) {
+    const ventas = await Venta.find({ sucursal: sucursal._id, 'entrega.estado': 'pendiente' })
+      .select('numeroVenta createdAt clienteNombre cliente pedidoOrigen lineas costoEnvio total medioPago entrega')
+      .populate('pedidoOrigen', 'numeroPedido telefono')
+      .populate('cliente', 'phone')
+      .sort({ createdAt: 1 })
+      .limit(MAX_DELIVERIES)
+      .lean();
+    return ventas.map((venta) => ({
+      _id: venta._id,
+      numeroVenta: venta.numeroVenta,
+      fecha: venta.createdAt,
+      origen: venta.pedidoOrigen ? 'web' : 'local',
+      numeroPedido: venta.pedidoOrigen?.numeroPedido ?? null,
+      clienteNombre: venta.clienteNombre ?? null,
+      telefono: venta.pedidoOrigen?.telefono ?? venta.cliente?.phone ?? null,
+      direccion: venta.entrega.direccion,
+      productos: venta.lineas.map(({ nombre, cantidad }) => ({ nombre, cantidad })),
+      costoEnvio: venta.costoEnvio ?? 0,
+      total: venta.total,
+      medioPago: venta.medioPago,
+    }));
+  },
+
+  /**
+   * Marks a pending delivery as delivered, once: the guarded update only
+   * matches a still-pending delivery of this store, so parallel calls make
+   * one winner and the others answer 409 DELIVERY_ALREADY_DONE. Another
+   * store's sale, an unknown one or a sale that is no delivery answer 404.
+   *
+   * @param {{sucursal: object, vendedor: {_id, nombre}, ventaId: string}} delivery
+   */
+  async markDelivered({ sucursal, vendedor, ventaId }) {
+    const updated = await Venta.findOneAndUpdate(
+      { _id: ventaId, sucursal: sucursal._id, 'entrega.estado': 'pendiente' },
+      {
+        $set: {
+          'entrega.estado': 'entregado',
+          'entrega.entregadoEn': new Date(),
+          'entrega.entregadoPor': vendedor.nombre,
+        },
+      },
+      { new: true }
+    ).lean();
+    if (updated) return updated;
+
+    const venta = await Venta.findOne({ _id: ventaId, sucursal: sucursal._id }).select('entrega').lean();
+    if (!venta?.entrega) throw new AppError('Envío no encontrado', 404, 'DELIVERY_NOT_FOUND');
+    throw new AppError('Este envío ya se marcó como entregado', 409, 'DELIVERY_ALREADY_DONE');
   },
 
   /** A sale of this store (another store's sale answers 404) */
