@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.12.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.11.0...v1.12.0) (2026-12-14)
+
+
+### Features
+
+* **pos:** deliveries for web orders and store sales ([523b02c](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/523b02c0456bd4049298f382983816fc5e05d581))
+* **pos:** envíos para pedidos web y ventas del local ([#50](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/50)) ([523b02c](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/523b02c0456bd4049298f382983816fc5e05d581))
+
 ## [1.11.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.10.0...v1.11.0) (2026-12-11)
 
 
