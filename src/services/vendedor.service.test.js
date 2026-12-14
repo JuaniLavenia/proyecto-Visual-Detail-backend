@@ -223,3 +223,133 @@ test('update answers 404 for an unknown seller', async () => {
 
   await assert.rejects(vendedorService.update(SELLER, { activo: false }), { statusCode: 404, code: 'VENDEDOR_NOT_FOUND' });
 });
+
+// ---------- the admin's own seller ("Soy yo") ----------
+
+const ADMIN = '64b7f0c2a1b2c3d4e5f60701';
+const OTHER_ADMIN = '64b7f0c2a1b2c3d4e5f60702';
+const SELLER_ID = '64b7f0c2a1b2c3d4e5f60901';
+
+/** In-memory sellers honouring the filters linkToUser and unlinkFromUser send */
+const fakeSellers = (...rows) => {
+  const sellers = rows.map((row) => ({ activo: true, ...row }));
+  const matches = (seller, filter) =>
+    Object.entries(filter).every(([key, cond]) => {
+      const value = seller[key] ?? null;
+      if (cond && typeof cond === 'object' && '$in' in cond) return cond.$in.some((c) => String(c) === String(value));
+      if (cond && typeof cond === 'object' && '$ne' in cond) return String(value) !== String(cond.$ne);
+      return String(value) === String(cond);
+    });
+  const writes = [];
+  stub(Vendedor, 'findOne', (filter) => lean(sellers.find((s) => matches(s, filter)) || null));
+  stub(Vendedor, 'updateMany', async (filter, update) => {
+    writes.push(['updateMany', filter, update]);
+    sellers.filter((s) => matches(s, filter)).forEach((s) => Object.assign(s, update.$set));
+    return {};
+  });
+  stub(Vendedor, 'findOneAndUpdate', (filter, update) => {
+    writes.push(['findOneAndUpdate', filter, update]);
+    const seller = sellers.find((s) => matches(s, filter));
+    if (seller) Object.assign(seller, update.$set);
+    return lean(seller ? { ...seller } : null);
+  });
+  return { sellers, writes };
+};
+
+test('linkToUser links an active seller to the admin and unlinks the seller that admin had before', async () => {
+  const { sellers } = fakeSellers(
+    { _id: SELLER_ID, nombre: 'Juani' },
+    { _id: 'seller-old', nombre: 'Viejo', usuario: ADMIN }
+  );
+
+  const linked = await vendedorService.linkToUser(SELLER_ID, ADMIN);
+
+  assert.equal(String(linked.usuario), ADMIN);
+  assert.equal(linked.nombre, 'Juani');
+  assert.equal(sellers.find((s) => s._id === 'seller-old').usuario, null);
+  assert.equal(sellers.filter((s) => String(s.usuario) === ADMIN).length, 1);
+});
+
+test('linkToUser again on the same seller keeps it linked', async () => {
+  fakeSellers({ _id: SELLER_ID, nombre: 'Juani', usuario: ADMIN });
+
+  const linked = await vendedorService.linkToUser(SELLER_ID, ADMIN);
+
+  assert.equal(String(linked.usuario), ADMIN);
+});
+
+test('linkToUser refuses a seller linked to another user (409 SELLER_ALREADY_LINKED) and writes nothing', async () => {
+  const { sellers, writes } = fakeSellers(
+    { _id: SELLER_ID, nombre: 'Ana', usuario: OTHER_ADMIN },
+    { _id: 'seller-mine', nombre: 'Juani', usuario: ADMIN }
+  );
+
+  await assert.rejects(vendedorService.linkToUser(SELLER_ID, ADMIN), {
+    statusCode: 409,
+    code: 'SELLER_ALREADY_LINKED',
+    message: 'Este vendedor ya está vinculado a otro usuario',
+  });
+  assert.deepEqual(writes, []);
+  assert.equal(String(sellers.find((s) => s._id === 'seller-mine').usuario), ADMIN);
+});
+
+test('linkToUser answers 404 for an unknown or inactive seller', async () => {
+  fakeSellers({ _id: SELLER_ID, nombre: 'Juani', activo: false });
+
+  await assert.rejects(vendedorService.linkToUser(SELLER_ID, ADMIN), { statusCode: 404, code: 'VENDEDOR_NOT_FOUND' });
+  await assert.rejects(vendedorService.linkToUser('64b7f0c2a1b2c3d4e5f60999', ADMIN), { statusCode: 404, code: 'VENDEDOR_NOT_FOUND' });
+});
+
+test('linkToUser turns a lost race on the one-seller-per-user index into 409 SELLER_ALREADY_LINKED', async () => {
+  fakeSellers({ _id: SELLER_ID, nombre: 'Juani' });
+  stub(Vendedor, 'findOneAndUpdate', () => ({
+    lean: async () => {
+      throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+    },
+  }));
+
+  await assert.rejects(vendedorService.linkToUser(SELLER_ID, ADMIN), { statusCode: 409, code: 'SELLER_ALREADY_LINKED' });
+});
+
+test('unlinkFromUser unlinks only a seller linked to that admin', async () => {
+  const { sellers } = fakeSellers(
+    { _id: SELLER_ID, nombre: 'Juani', usuario: ADMIN },
+    { _id: 'seller-ana', nombre: 'Ana', usuario: OTHER_ADMIN }
+  );
+
+  const unlinked = await vendedorService.unlinkFromUser(SELLER_ID, ADMIN);
+  assert.equal(unlinked.usuario, null);
+
+  await assert.rejects(vendedorService.unlinkFromUser('seller-ana', ADMIN), {
+    statusCode: 404,
+    code: 'SELLER_NOT_LINKED',
+    message: 'Este vendedor no está vinculado a tu usuario',
+  });
+  assert.equal(String(sellers.find((s) => s._id === 'seller-ana').usuario), OTHER_ADMIN);
+});
+
+test('findLinkedActive returns the active seller linked to the user, never an inactive one', async () => {
+  const filters = [];
+  stub(Vendedor, 'findOne', (filter, projection) => {
+    filters.push([filter, projection]);
+    return lean({ _id: SELLER_ID, nombre: 'Juani' });
+  });
+
+  const vendedor = await vendedorService.findLinkedActive(ADMIN);
+
+  assert.deepEqual(vendedor, { _id: SELLER_ID, nombre: 'Juani' });
+  assert.deepEqual(filters, [[{ usuario: ADMIN, activo: true }, 'nombre']]);
+});
+
+test('the admin seller list includes who each seller is linked to', async () => {
+  const projections = [];
+  stub(Vendedor, 'find', (filter, projection) => {
+    projections.push(projection);
+    return { sort: () => lean([]) };
+  });
+
+  await vendedorService.listForAdmin();
+
+  assert.ok(projections[0].split(' ').includes('usuario'));
+  assert.ok(!projections[0].split(' ').includes('pinHash'));
+});

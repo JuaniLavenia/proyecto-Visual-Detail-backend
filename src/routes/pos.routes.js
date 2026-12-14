@@ -3,7 +3,7 @@ const router = express.Router();
 const { body, param, query } = require('express-validator');
 const { authenticate } = require('../middleware/auth.middleware');
 const { isAdmin } = require('../middleware/admin.middleware');
-const { authenticateStore, requireSeller } = require('../middleware/store.middleware');
+const { authenticateStore, requireSeller, requireAdminSeller } = require('../middleware/store.middleware');
 const { requestValidation } = require('../middleware/common.middleware');
 const { sessionLimiter } = require('../middleware/rate-limiter');
 const pos = require('../controllers/pos.controller');
@@ -205,6 +205,37 @@ router.post(
   '/pos/envios/:ventaId/entregado',
   authenticateStore,
   requireSeller,
+  [param('ventaId').isMongoId().withMessage('ID de venta inválido')],
+  requestValidation,
+  pos.markDelivered
+);
+
+// ---------- admin: "Soy yo" and acting as the linked seller ----------
+
+// Always the admin making the call: the user is never read from the body
+router.put('/vendedores/:id/soy-yo', authenticate, isAdmin, [sellerIdParam()], requestValidation, pos.linkSellerToMe);
+
+router.delete('/vendedores/:id/soy-yo', authenticate, isAdmin, [sellerIdParam()], requestValidation, pos.unlinkSellerFromMe);
+
+// Same validation, controllers and services as the store routes above; only
+// who acts changes: the admin's linked seller, on the main store
+const adminSeller = [authenticate, isAdmin, requireAdminSeller];
+
+router.get('/pos-admin/pedidos', ...adminSeller, pos.listWebOrders);
+
+router.post(
+  '/pos-admin/pedidos/:id/cerrar',
+  ...adminSeller,
+  [param('id').isMongoId().withMessage('ID de pedido inválido'), medioPagoField(), costoEnvioField()],
+  requestValidation,
+  pos.closeWebOrder
+);
+
+router.get('/pos-admin/envios', ...adminSeller, pos.listDeliveries);
+
+router.post(
+  '/pos-admin/envios/:ventaId/entregado',
+  ...adminSeller,
   [param('ventaId').isMongoId().withMessage('ID de venta inválido')],
   requestValidation,
   pos.markDelivered

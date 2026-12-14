@@ -100,3 +100,45 @@ test('a seller stored without the attempts counter can still enter its PIN', asy
 
   assert.equal(session.vendedor.nombre, 'Legado');
 });
+
+// ---------- "Soy yo" (U7b) ----------
+
+const { Types } = require('mongoose');
+
+test('an admin is linked to one seller at most: linking another one moves the link, and a seller from before the field links fine', async () => {
+  const admin = new Types.ObjectId();
+  const first = await newSeller();
+  const second = await vendedorService.create({ nombre: 'Juani', pin: '5678' });
+  // A seller stored before the field existed has no "usuario" at all
+  await Vendedor.collection.updateOne({ _id: second._id }, { $unset: { usuario: '' } });
+
+  await vendedorService.linkToUser(first._id, admin);
+  const moved = await vendedorService.linkToUser(second._id, admin);
+
+  assert.equal(String(moved.usuario), String(admin));
+  const linked = await Vendedor.find({ usuario: admin }).lean();
+  assert.deepEqual(linked.map((s) => String(s._id)), [String(second._id)]);
+  assert.equal(String((await vendedorService.findLinkedActive(admin))._id), String(second._id));
+});
+
+test('the database itself refuses two sellers linked to the same user', async () => {
+  const admin = new Types.ObjectId();
+  const a = await newSeller();
+  const b = await vendedorService.create({ nombre: 'Ana', pin: '5678' });
+  await Vendedor.updateOne({ _id: a._id }, { usuario: admin });
+
+  await assert.rejects(Vendedor.updateOne({ _id: b._id }, { usuario: admin }), { code: 11000 });
+});
+
+test('a seller linked to another admin cannot be taken, and a deactivated linked seller no longer acts for the admin', async () => {
+  const owner = new Types.ObjectId();
+  const intruder = new Types.ObjectId();
+  const seller = await newSeller();
+  await vendedorService.linkToUser(seller._id, owner);
+
+  await assert.rejects(vendedorService.linkToUser(seller._id, intruder), { statusCode: 409, code: 'SELLER_ALREADY_LINKED' });
+  await assert.rejects(vendedorService.unlinkFromUser(seller._id, intruder), { statusCode: 404, code: 'SELLER_NOT_LINKED' });
+
+  await vendedorService.update(seller._id, { activo: false });
+  assert.equal(await vendedorService.findLinkedActive(owner), null);
+});
