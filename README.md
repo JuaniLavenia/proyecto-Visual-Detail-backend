@@ -184,6 +184,7 @@ Los vendedores no son usuarios del sitio: no inician sesión. La cuenta del loca
 | Método | Ruta | Acceso | Descripción |
 |---|---|---|---|
 | `GET` | `/api/sucursales` | Admin | Listado de sucursales |
+| `GET` | `/api/ventas/resumen?sucursal=&fecha=AAAA-MM-DD` | Admin | Resumen del día de una sucursal (por defecto la principal y hoy; el día es el de Argentina, UTC-3): `{ sucursal: { _id, nombre }, fecha, cantidadVentas, total, envios, mostrador: { cantidad, total }, pedidosWeb: { cantidad, total }, porMedioPago: [{ medioPago, cantidad, total }], porVendedor: [{ vendedor, nombre, cantidad, total }] }`. Sale solo de las ventas, así que un pedido web cerrado en el local cuenta una vez; `total` incluye los envíos y `envios` es esa parte. Sucursal inexistente: `404 STORE_NOT_FOUND`; id o fecha mal formados: `400` |
 | `GET` | `/api/vendedores` | Admin | Listado de vendedores (sin el PIN) |
 | `POST` | `/api/vendedores` | Admin | Crear vendedor: `{ nombre, pin, sucursales? }` (PIN de 4 a 6 números, como texto; sin sucursales, la principal) |
 | `PATCH` | `/api/vendedores/:id` | Admin | Editar `nombre`, `pin`, `sucursales` o `activo`. Un PIN nuevo también lo desbloquea. No se borran: se desactivan |

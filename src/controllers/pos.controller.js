@@ -3,11 +3,17 @@ const { success } = require('../utils/response-formatter');
 const vendedorService = require('../services/vendedor.service');
 const ventaService = require('../services/venta.service');
 const clienteService = require('../services/pos-cliente.service');
+const resumenVentasService = require('../services/resumen-ventas.service');
 
 // ---------- admin ----------
 
 const listStores = asyncHandler(async (req, res) => {
   res.json(success(await vendedorService.listStores()));
+});
+
+const getDailySummary = asyncHandler(async (req, res) => {
+  const { sucursal: sucursalId, fecha } = req.query;
+  res.json(success(await resumenVentasService.daily({ sucursalId, fecha })));
 });
 
 const listSellers = asyncHandler(async (req, res) => {
@@ -132,6 +138,7 @@ module.exports = {
   listDeliveries,
   markDelivered,
   listStores,
+  getDailySummary,
   listSellers,
   createSeller,
   updateSeller,

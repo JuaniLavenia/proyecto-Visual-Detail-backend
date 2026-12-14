@@ -218,6 +218,7 @@ const ADMIN_SELLER_ROUTES = [
   { method: 'post', path: '/api/vendedores', body: { nombre: 'Carlos', pin: '1234' } },
   { method: 'patch', path: `/api/vendedores/${VENDEDOR_ID}`, body: { activo: false } },
   { method: 'get', path: '/api/sucursales' },
+  { method: 'get', path: '/api/ventas/resumen' },
 ];
 
 for (const route of ADMIN_SELLER_ROUTES) {
@@ -290,6 +291,59 @@ test('GET /api/sucursales lists the stores for an admin', async () => {
 
   assert.equal(res.status, 200);
   assert.deepEqual(res.body.data, [SUCURSAL]);
+});
+
+// ---------- admin: daily sales summary ----------
+
+const resumenVentasService = require('../services/resumen-ventas.service');
+
+test('GET /api/ventas/resumen forwards the store and the date and returns the summary', async () => {
+  const resumen = { sucursal: { _id: SUCURSAL_ID, nombre: 'Local principal' }, fecha: '2026-12-14', total: 0 };
+  const daily = stub(resumenVentasService, 'daily', spy(resumen));
+
+  const res = await send('get', `/api/ventas/resumen?sucursal=${SUCURSAL_ID}&fecha=2026-12-14`, { token: accessTokenFor(ADMIN_ID) });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.data, resumen);
+  assert.deepEqual(daily.calls[0][0], { sucursalId: SUCURSAL_ID, fecha: '2026-12-14' });
+});
+
+test('GET /api/ventas/resumen without filters leaves the defaults to the service', async () => {
+  const daily = stub(resumenVentasService, 'daily', spy({}));
+
+  const res = await send('get', '/api/ventas/resumen', { token: accessTokenFor(ADMIN_ID) });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(daily.calls[0][0], { sucursalId: undefined, fecha: undefined });
+});
+
+test('GET /api/ventas/resumen refuses a malformed store or date with 400', async () => {
+  const daily = stub(resumenVentasService, 'daily', spy({}));
+
+  for (const qs of [
+    'sucursal=abc',
+    'fecha=14/12/2026',
+    'fecha=2026-13-01',
+    'fecha=2026-02-30',
+    'fecha=2026-12-14T00:00',
+    'fecha=2026-12-14&fecha=2026-12-15',
+    `sucursal=${SUCURSAL_ID}&sucursal=${SUCURSAL_ID}`,
+  ]) {
+    const res = await send('get', `/api/ventas/resumen?${qs}`, { token: accessTokenFor(ADMIN_ID) });
+    assert.equal(res.status, 400, qs);
+  }
+  assert.equal(daily.calls.length, 0);
+});
+
+test('GET /api/ventas/resumen passes a 404 for an unknown store through', async () => {
+  stub(resumenVentasService, 'daily', async () => {
+    throw new DeliveryError('Sucursal no encontrada', 404, 'STORE_NOT_FOUND');
+  });
+
+  const res = await send('get', `/api/ventas/resumen?sucursal=${SUCURSAL_ID}`, { token: accessTokenFor(ADMIN_ID) });
+
+  assert.equal(res.status, 404);
+  assert.equal(res.body.error.code, 'STORE_NOT_FOUND');
 });
 
 // ---------- admin: store accounts are regular users with role "sucursal" ----------
