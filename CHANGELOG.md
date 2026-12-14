@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.13.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.12.0...v1.13.0) (2026-12-14)
+
+
+### Features
+
+* **pos:** daily sales summary for the admin ([f176d8a](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/f176d8a657ec1d343ab13976d7584c34dc0249c2))
+* **pos:** resumen del día de ventas para el admin ([#52](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/issues/52)) ([f176d8a](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/commit/f176d8a657ec1d343ab13976d7584c34dc0249c2))
+
 ## [1.12.0](https://github.com/JuaniLavenia/proyecto-Visual-Detail-backend/compare/v1.11.0...v1.12.0) (2026-12-14)
 
 
